@@ -39,6 +39,7 @@ const DEFAULT_DNS = {
 const DEFAULT_SETTINGS = {
   domain: '',        // 本站域名，用于 DNS 策略与直连规则
   directDomains: [], // 额外直连域名
+  directKeywords: [], // 额外直连关键词：域名里包含即直连，一个词覆盖各种后缀与子域名
   directIPs: [],     // 额外直连 IP（如自建节点所在服务器，避免按 IP 连接时被兜底送进代理）
   // 强制走代理的域名。规则生成在所有直连规则之前 —— 命中即停，所以这是唯一能
   // 从「整个域名直连」里把个别子域名拎出来的位置。
@@ -56,6 +57,9 @@ async function loadSettings() {
   if (!Array.isArray(s.dns.policies)) s.dns.policies = DEFAULT_DNS.policies
   if (!Array.isArray(s.dns.extraFilter)) s.dns.extraFilter = []
   if (!DNS_GROUPS.some(g => g.k === s.dns.selfGroup)) s.dns.selfGroup = 'remote'
+  // 备份恢复、直接改 KV 都可能带进不合格的词。读出来就筛掉，免得管理端原样提交回去被拒，
+  // 连带着 DNS 设置也存不了
+  s.directKeywords = directKws(s.directKeywords)
   return s
 }
 
@@ -543,6 +547,21 @@ const splitDomains = x => {
   const parts = s.split(/[\s,，]+/).filter(Boolean)
   return parts.map(cleanDomain).filter(d => d && (parts.length === 1 || d.includes('.')))
 }
+
+// 站点设置里的直连关键词：域名里包含就命中，而且和直连域名一样排在所有分流策略之前。
+// 词太短会把一大片不相干的域名拖去直连 —— 填个 ai，openai.com、claude.ai、mail.google.com 全中，
+// AI 分流当场失效，所以设下限。只认域名里能出现的字符：别的字符永远匹配不上任何域名，
+// 留着只会让人以为它在生效。返回不合格的原因，合格返回空串
+const KW_MIN = 4
+function keywordErr(k) {
+  if (!/^[a-z0-9._-]+$/.test(k)) return '只能用字母、数字、点、连字符和下划线 —— 域名里不会有别的字符'
+  if (k.length < KW_MIN) return `太短：包含即命中，又排在所有分流策略之前，会把不相干的网站也拖去直连。至少要 ${KW_MIN} 个字符`
+  return ''
+}
+// 关键词里不会有空白和逗号，一项里塞了好几个就拆开。域名不分大小写，统一转小写
+const splitKeywords = a => (Array.isArray(a) ? a : []).flatMap(x => String(x || '').toLowerCase().split(/[\s,，、]+/)).filter(Boolean)
+// 读设置和生成订阅时都过一遍：备份恢复、直接改 KV 都可能带进不合格的词
+const directKws = a => [...new Set(splitKeywords(a).filter(k => !keywordErr(k)))]
 
 // 合并策略自身的域名与它引用的预置集，去重后保持顺序
 function policyDomains(p, lib) {
@@ -2558,9 +2577,19 @@ async function apiRoute(req, url, event) {
       const host = x => String(x).trim().toLowerCase()
         .replace(/^https?:\/\//, '').replace(/[\/:?#].*$/, '').replace(/^\*?\./, '')
       const cur = await loadSettings()
+      // 直连关键词是后加的：还开着的旧版管理端提交时不带这个字段，按「没提就不动」处理，
+      // 不然在旧页面里随手改一下站点设置，存好的关键词就被整份清空
+      let directKeywords = cur.directKeywords
+      if (Array.isArray(b.directKeywords)) {
+        const kws = splitKeywords(b.directKeywords)
+        const bad = kws.find(keywordErr)
+        if (bad) return json({ ok: false, msg: `直连关键词「${bad}」${keywordErr(bad)}` }, 400)
+        directKeywords = [...new Set(kws)].slice(0, 100)
+      }
       const clean = {
         domain: host(b.domain || ''),
         directDomains: (b.directDomains || []).map(host).filter(Boolean).slice(0, 200),
+        directKeywords,
         directIPs: (b.directIPs || []).map(x => String(x).trim())
           .filter(x => /^(\d{1,3}\.){3}\d{1,3}$/.test(x)).slice(0, 100),
         proxyDomains: (b.proxyDomains || []).map(host).filter(Boolean).slice(0, 200),
@@ -3173,6 +3202,7 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
     ...FORCED.map(d => `  - DOMAIN-SUFFIX,${d},🚀 节点选择`),
     ...(SELF && !FORCED.includes(SELF) ? [`  - DOMAIN-SUFFIX,${SELF},DIRECT`] : []),
     ...dl(SET.directDomains).filter(d => !FORCED.includes(d)).map(d => `  - DOMAIN-SUFFIX,${d},DIRECT`),
+    ...directKws(SET.directKeywords).map(k => `  - DOMAIN-KEYWORD,${k},DIRECT`),
     polRules,
     tail.join('\n')
   ].filter(x => x !== '').join('\n')
@@ -3233,6 +3263,8 @@ async function ruleSource(m, prof) {
   const set = await loadSettings()
   const v = String(m.value || '').toLowerCase()
   if (m.type === 'IP-CIDR') return { kind: (set.directIPs || []).some(ip => v === ip + '/32') ? 'directIP' : 'builtin' }
+  // 关键词要先认：它和本站域名或某个直连域名写得一样时，下面只比值会认错来源
+  if (m.target === 'DIRECT' && m.type === 'DOMAIN-KEYWORD' && directKws(set.directKeywords).includes(v)) return { kind: 'directKw' }
   if (m.target === 'DIRECT' && v === set.domain) return { kind: 'self' }
   if (m.target === 'DIRECT' && (set.directDomains || []).includes(v)) return { kind: 'direct' }
   if (m.target === '🚀 节点选择' && (set.proxyDomains || []).includes(v)) return { kind: 'proxy' }
@@ -3536,6 +3568,7 @@ function genSB(up, policies, lib, own, st, chains, pool) {
   const SELF = cleanDomain(SET.domain)
   const forced = dl(SET.proxyDomains)
   const direct = [...(SELF ? [SELF] : []), ...dl(SET.directDomains)].filter(d => !forced.includes(d))
+  const directKw = directKws(SET.directKeywords)
   const directIPs = (SET.directIPs || []).filter(ip => /^(\d{1,3}\.){3}\d{1,3}$/.test(String(ip)))
   const rules = [
     // 入站上的 sniff 在 1.13 起报错。嗅探与 DNS 劫持都改成规则动作，必须排在最前：
@@ -3548,6 +3581,7 @@ function genSB(up, policies, lib, own, st, chains, pool) {
   // 与 Clash 那边一致：强制代理排在所有直连规则之前
   if (forced.length) rules.push({ domain_suffix: forced, outbound: '🚀 节点选择' })
   if (direct.length) rules.push({ domain_suffix: direct, outbound: 'direct-out' })
+  if (directKw.length) rules.push({ domain_keyword: directKw, outbound: 'direct-out' })
   if (directIPs.length) rules.push({ ip_cidr: directIPs.map(x => x + '/32'), outbound: 'direct-out' })
   act.forEach(p => {
     const doms = policyDomains(p, lib)
@@ -3844,6 +3878,7 @@ function genSR(blacklist, up, policies, lib, own, st, chains, pool) {
   for (const d of FORCED) rules.push(`DOMAIN-SUFFIX,${d},🚀 节点选择`)
   if (SET.domain && !FORCED.includes(SET.domain)) rules.push(`DOMAIN-SUFFIX,${SET.domain},DIRECT`)
   for (const d of (SET.directDomains || []).filter(d => !FORCED.includes(d))) rules.push(`DOMAIN-SUFFIX,${d},DIRECT`)
+  for (const k of directKws(SET.directKeywords)) rules.push(`DOMAIN-KEYWORD,${k},DIRECT`)
   for (const p of act) {
     const name = srName(p.name)
     policyDomains(p, lib).forEach(d => rules.push(`DOMAIN-SUFFIX,${d},${name}`))
@@ -5732,6 +5767,7 @@ function viewSet(){
     <div class="uplist kv">
       \${row('本站域名', st.domain ? esc(st.domain) : '<span style="color:var(--warn)">未设置 —— 影响 DNS 策略与自身直连规则</span>')}
       \${row('直连域名', list(st.directDomains))}
+      \${row('直连关键词', list(st.directKeywords))}
       \${row('直连 IP', list(st.directIPs))}
       \${row('强制代理', list(st.proxyDomains))}
     </div>
@@ -6382,6 +6418,7 @@ function matchHTML(r){
   const src = r.src || {}
   if (src.kind === 'policy') notes.push(\`来自策略「\${esc(src.policy)}」\${src.sets && src.sets.length ? '引用的域名集 <b>' + src.sets.map(esc).join('、') + '</b>' : src.keyword ? '的关键词（不分大小写，包含即命中）' : src.process ? '的进程名' : '的额外域名'}。\`)
   if (src.kind === 'direct') notes.push('来自「设置 → 站点 → 直连域名」。')
+  if (src.kind === 'directKw') notes.push('来自「设置 → 站点 → 直连关键词」：域名里包含这个词就直连，排在所有分流策略之前。')
   if (src.kind === 'directIP') notes.push('来自「设置 → 站点 → 直连 IP」。')
   if (src.kind === 'proxy') notes.push('来自「设置 → 站点 → 强制代理」，它排在所有直连规则之前。')
   if (src.kind === 'self') notes.push('这是本站域名：永远直连，访问管理端不绕代理。')
@@ -6461,6 +6498,12 @@ window.editSettings = async () => {
       <textarea id="stdd" placeholder="api.example.com">\${esc(st.directDomains.join('\\n'))}</textarea>
       <div class="hint">按域名后缀匹配，子域名自动包含 —— 填 <code>example.com</code> 就等于覆盖了
         <code>a.example.com</code>，不用写 <code>*.</code>。粘完整网址也行，会自动剥成域名。</div></div>
+    <div class="fg"><label class="lb" for="stkw">额外直连关键词<span class="opt">每行一个</span></label>
+      <textarea id="stkw" placeholder="example" style="min-height:70px">\${esc((st.directKeywords || []).join('\\n'))}</textarea>
+      <div class="hint">域名里<b>包含</b>这个词就直连，不分大小写 —— 填 <code>example</code> 能同时命中
+        <code>example.com</code> 和 <code>cdn.example.net</code>，各种后缀不用一个个列。
+        它和直连域名一样排在所有分流策略之前，词太短会把不相干的网站也拖去直连（填 <code>ai</code> 连
+        <code>openai.com</code> 都会直连），所以至少要 ${KW_MIN} 个字符。</div></div>
     <div class="fg"><label class="lb" for="stip">额外直连 IP<span class="opt">每行一个</span></label>
       <textarea id="stip" placeholder="203.0.113.10" style="min-height:70px">\${esc(st.directIPs.join('\\n'))}</textarea>
       <div class="hint">自建节点所在服务器的 IP 建议填这里：程序按 IP 直连时匹配不到域名规则，会被兜底送进代理绕一圈。</div></div>
@@ -6472,11 +6515,19 @@ window.editSettings = async () => {
     const lines2 = sel => b.querySelector(sel).value.split('\\n').map(x => x.trim()).filter(Boolean)
     const bad = lines2('#stip').find(x => !/^(\\d{1,3}\\.){3}\\d{1,3}$/.test(x))
     if (bad) return { msg:'「' + bad + '」不是合法的 IPv4 地址', field:'stip' }
+    // 不带点的会被当成顶级域名，只匹配 x.liblib 这种 —— 想填个词让各种后缀都命中的，填在这里
+    // 不报错也不生效。新加的提醒一次；确实要整个顶级域名（如 cn）直连，再点一次保存就存
+    const tld = lines2('#stdd').map(x => x.toLowerCase().replace(/^https?:\\/\\//, '').replace(/[\\/:?#].*$/, '').replace(/^\\*?\\./, ''))
+      .filter(x => x && !/[.\\s,，]/.test(x) && !(st.directDomains || []).includes(x))
+    if (tld.length && b.__tld !== tld.join()) {
+      b.__tld = tld.join()
+      return { msg:'「' + tld[0] + '」没有点，会被当成顶级域名，只能匹配 xxx.' + tld[0] + ' 这样的域名。想让包含这个词的域名都直连，把它填到下面的「直连关键词」；确实要整个顶级域名直连，再点一次「保存」。', field:'stdd' }
+    }
     const r = await api('/api/settings', {
       domain: b.querySelector('#stdm').value.trim(),
-      directDomains: lines2('#stdd'), directIPs: lines2('#stip'), proxyDomains: lines2('#stpx')
+      directDomains: lines2('#stdd'), directKeywords: lines2('#stkw'), directIPs: lines2('#stip'), proxyDomains: lines2('#stpx')
     })
-    if (!r.ok) return { msg: r.msg || '保存失败', field: /IP/.test(r.msg || '') ? 'stip' : 'stdm' }
+    if (!r.ok) return { msg: r.msg || '保存失败', field: /关键词/.test(r.msg || '') ? 'stkw' : /IP/.test(r.msg || '') ? 'stip' : 'stdm' }
     SET = { ok:true, settings: r.settings, dnsGroups: (SET && SET.dnsGroups) || [] }
     return null
   }})

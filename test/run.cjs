@@ -3317,6 +3317,85 @@ sec('84. 订阅解析：proxies 前面的 providers 段')
   ok(pre.nodes.length === 1 && pre.nodes[0]._name === 'P2', 'rules 排在 proxies 前面时整段跳过，不当节点')
 }
 
+sec('85. 站点设置的直连关键词')
+{
+  // 一个词覆盖各种后缀：域名里包含就直连。它和直连域名一样排在所有策略之前，
+  // 太短的词（ai）会把 openai.com 这类一起拖去直连，所以保存时就拦
+  const restore = keep70(['settings'])
+  const save = body => call70('/api/settings', { domain: '', directDomains: [], directIPs: [], ...body })
+  const kws = r => String(((r.body || {}).settings || {}).directKeywords || '')
+  const r1 = await save({ directKeywords: ['LibLib', 'liblib', '  foo-bar  ', 'aaaa, bbbb，cccc'] })
+  ok(r1.status === 200 && kws(r1) === 'liblib,foo-bar,aaaa,bbbb,cccc', '转小写、去空白、去重，一行写了几个就拆开：' + kws(r1))
+  const short = await save({ directKeywords: ['liblib', 'ai'] })
+  ok(short.status === 400 && /「ai」/.test(short.body.msg) && /至少要 4 个字符/.test(short.body.msg), '太短的词被拒，点名是哪一个：' + short.body.msg)
+  const url = await save({ directKeywords: ['https://www.example.com/'] })
+  ok(url.status === 400 && /只能用字母、数字/.test(url.body.msg), '协议头、斜杠这类域名里不会有的字符被拒')
+  ok((await save({ directKeywords: ['示例网站'] })).status === 400, '中文词被拒：域名里只会是 punycode，永远匹配不上')
+  ok(String(JSON.parse(KV['settings']).directKeywords) === 'liblib,foo-bar,aaaa,bbbb,cccc', '被拒的几次都没有写进 KV')
+  // 还开着的旧版管理端提交时不带这个字段：没提就不动，不能把存好的关键词清空
+  ok(kws(await save({})) === 'liblib,foo-bar,aaaa,bbbb,cccc', '请求里没有这个字段时保留原值')
+  const clr = await save({ directKeywords: [] })
+  ok(clr.status === 200 && Array.isArray(clr.body.settings.directKeywords) && kws(clr) === '', '明确传空数组才清空')
+
+  // 三种格式都生成，位置在强制代理之后、所有策略之前
+  const st = { ...T.DEFAULT_SETTINGS, domain: 'sub.example.com', directDomains: ['a.example.com'], directKeywords: ['liblib'], directIPs: [], proxyDomains: ['x.liblib.example'] }
+  const cy = T.genClash(false, up, P, LIB, OWN, st)
+  const L = cy.split('\n').map(l => l.trim()), at = s => L.indexOf(s)
+  const kw = at('- DOMAIN-KEYWORD,liblib,DIRECT'), fp = at('- DOMAIN-SUFFIX,x.liblib.example,🚀 节点选择')
+  const pol = L.findIndex(l => /^- DOMAIN-SUFFIX,youtube\.com,/.test(l))
+  ok(kw > 0, 'Clash 生成 DOMAIN-KEYWORD,liblib,DIRECT')
+  ok(fp > 0 && fp < kw && kw < pol, `Clash 里排在强制代理之后、所有策略之前（${fp} < ${kw} < ${pol}）`)
+  if (yaml) { const d = yaml.load(cy); ok(clashRefs(d).length === 0, 'YAML 合法、无悬空引用') }
+  ok(T.matchRules(cy, 'https://www.LibLib.tv/models').target === 'DIRECT' && T.matchRules(cy, 'cdn.liblib.art').target === 'DIRECT', '各种后缀、子域名都直连')
+  ok(T.matchRules(cy, 'x.liblib.example').target === '🚀 节点选择', '强制代理照样先命中')
+
+  const sbText = T.genSB(up, P, LIB, OWN, st)
+  sbOk('sing-box 结构校验', sbText)
+  const R = JSON.parse(sbText).route.rules
+  const si = R.findIndex(r => (r.domain_keyword || []).includes('liblib'))
+  const sf = R.findIndex(r => (r.domain_suffix || []).includes('x.liblib.example')), sp = R.findIndex(r => (r.domain_suffix || []).includes('youtube.com'))
+  ok(si > 0 && R[si].outbound === 'direct-out', 'sing-box 生成 domain_keyword → direct-out')
+  ok(sf < si && si < sp, `sing-box 里同样排在强制代理之后、策略之前（${sf} < ${si} < ${sp}）`)
+
+  const S = T.genSR(false, up, P, LIB, OWN, st).split('\n')
+  const ri = S.indexOf('DOMAIN-KEYWORD,liblib,DIRECT')
+  ok(ri > 0 && S.indexOf('DOMAIN-SUFFIX,x.liblib.example,🚀 节点选择') < ri && ri < S.findIndex(l => /^DOMAIN-SUFFIX,youtube\.com,/.test(l)), 'Shadowrocket 生成同样的规则，顺序一致')
+
+  // 生成时再筛一遍：备份恢复、直接改 KV 带进来的脏数据不能生成坏规则或误伤一片
+  const dirty = T.genClash(false, [], P, LIB, T.DEFAULT_NODES, { ...st, directKeywords: ['ai', 'a,b', 'LIBLIB', 'liblib', '', null, 'cdn example'] })
+  const got = dirty.split('\n').filter(l => /,DIRECT$/.test(l) && /DOMAIN-KEYWORD/.test(l)).map(l => l.trim())
+  ok(got.join('|') === '- DOMAIN-KEYWORD,liblib,DIRECT|- DOMAIN-KEYWORD,example,DIRECT', '脏数据被筛掉：太短的、带逗号的丢掉，大小写去重：' + got.join('|'))
+  ok(!/DOMAIN-KEYWORD/.test(T.genClash(false, [], P, LIB, T.DEFAULT_NODES, { ...st, directKeywords: 'liblib' }).split('\nrules:\n')[1].split('\n').slice(0, 12).join('\n')), '字段不是数组时不生成，也不抛异常')
+  const none = T.genClash(false, up, P, LIB, OWN, SET)
+  ok(!/DOMAIN-KEYWORD,[^,\n]+,DIRECT/.test(none) && !/DOMAIN-KEYWORD,[^,\n]+,DIRECT/.test(T.genSR(false, up, P, LIB, OWN, SET)), '老配置里没有这个字段时不凭空多出规则')
+  ok(!JSON.parse(T.genSB(up, P, LIB, OWN, SET)).route.rules.some(r => r.outbound === 'direct-out' && r.domain_keyword), 'sing-box 同样不多出规则')
+
+  // 脏词读出来就筛掉：DNS 编辑器是把整份设置原样提交回去的，带着脏词会被拒，DNS 也跟着存不了
+  KV['settings'] = JSON.stringify({ ...st, directKeywords: ['ai', 'LibLib', 'https://x'] })
+  const raw = await call70('/api/settings')
+  ok(kws(raw) === 'liblib', '读出来时已筛掉不合格的词：' + kws(raw))
+  ok((await call70('/api/settings', { ...raw.body.settings, dns: { ...raw.body.settings.dns, ipv6: false } })).status === 200, '整份原样提交回去（DNS 编辑器的存法）不被拒')
+
+  // 规则测试：走真实接口，说明命中的是站点设置里的关键词
+  KV['settings'] = JSON.stringify(st)
+  const m = await call70('/api/match', { q: 'https://www.liblib.tv/models' })
+  ok(m.body.ok && m.body.target === 'DIRECT' && m.body.type === 'DOMAIN-KEYWORD' && (m.body.src || {}).kind === 'directKw', '规则测试命中关键词，来源标成「直连关键词」：' + JSON.stringify(m.body.src))
+  // 关键词和某个直连域名写得一样时，只比值会把来源认成直连域名
+  const same = { ...st, directDomains: ['liblib.tv'], directKeywords: ['liblib.tv'], proxyDomains: [] }
+  KV['settings'] = JSON.stringify(same)
+  const m2 = T.matchRules(T.genClash(false, [], P, LIB, T.DEFAULT_NODES, same), 'liblib.tv.cdn.example.com')
+  ok(m2.type === 'DOMAIN-KEYWORD' && (await T.ruleSource(m2, { policies: 'inherit', pols: 'all' })).kind === 'directKw', '与直连域名同名时来源也不认错')
+
+  const ui = T.adminHTML(true, true)
+  ok(/id="stkw"/.test(ui) && /directKeywords: lines2\('#stkw'\)/.test(ui), '设置弹窗里有关键词输入框，保存时会提交')
+  ok(/row\('直连关键词', list\(st\.directKeywords\)\)/.test(ui), '设置页列出已填的关键词')
+  ok(/至少要 4 个字符/.test(ui), '界面写明长度下限，与服务端是同一个常量')
+  ok(/\/关键词\/\.test\(r\.msg/.test(ui), '服务端拒收时错误显示在关键词输入框旁')
+  ok(/src\.kind === 'directKw'/.test(ui), '规则测试页能说明来源')
+  ok(/没有点，会被当成顶级域名/.test(ui) && /b\.__tld !== tld\.join\(\)/.test(ui), '直连域名里新填了不带点的词会提醒一次，指向关键词')
+  restore()
+}
+
 console.log(`\n${'='.repeat(46)}\n通过 ${pass} · 失败 ${fail}\n${'='.repeat(46)}`)
 process.exit(fail ? 1 : 0)
 

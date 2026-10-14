@@ -217,6 +217,26 @@ try {
   await step('站点设置：非法 IP 就地报错', `editSettings(); await __until(__top); const m = __top(); m.querySelector('#stip').value = '1.2.3'; await __ok()
     const e = (m.querySelector('.ferr') || {}).textContent || ''; m.querySelector('#stip').value = '203.0.113.10'; await __ok()
     return { '报错': /IPv4/.test(e), '改对后保存': !document.body.contains(m) }`)
+  await step('站点设置：直连关键词', `editSettings(); await __until(__top); let m = __top()
+    m.querySelector('#stkw').value = 'e2ekw\\nai'; await __ok()
+    const short = (m.querySelector('.ferr') || {}).textContent || '', marked = !!m.querySelector('#stkw.bad')
+    m.querySelector('#stkw').value = 'E2EKW'; await __ok()
+    const saved = !document.body.contains(m) && JSON.stringify(SET.settings.directKeywords) === '["e2ekw"]'
+    const shown = await __until(() => /e2ekw/.test(document.getElementById('body').textContent))
+    const note = matchHTML(await api('/api/match', { q: 'https://cdn.e2ekw.example/x' }))
+    // 直连域名里新填了不带点的词：提醒一次、指向关键词；确实要这么存就再点一次
+    editSettings(); await __until(__top); m = __top()
+    const dd = m.querySelector('#stdd').value
+    m.querySelector('#stdd').value = dd + '\\ne2eword'; await __ok()
+    const warn = (m.querySelector('.ferr') || {}).textContent || ''
+    await __ok()
+    const again = !document.body.contains(m) && SET.settings.directDomains.includes('e2eword')
+    editSettings(); await __until(__top); m = __top(); m.querySelector('#stdd').value = dd; m.querySelector('#stkw').value = ''; await __ok()
+    return { '太短的词就地报错并点名': /「ai」/.test(short) && /至少要 4 个字符/.test(short), '错误标在关键词框上': marked,
+      '保存成功并转小写': saved, '设置页列出': !!shown,
+      '规则测试说明来自直连关键词': /DOMAIN-KEYWORD,e2ekw,DIRECT/.test(note) && /直连关键词/.test(note),
+      '不带点的直连域名提醒改填关键词': /没有点/.test(warn) && /直连关键词/.test(warn), '再点一次照存': again,
+      '复原': !document.body.contains(m) && SET.settings.directKeywords.length === 0 && !SET.settings.directDomains.includes('e2eword') }`)
   await step('DNS：新增一条域名指派并保存', `editDns(); await __until(__top); const m = __top(); addDnsPol(); m.querySelector('#dpol [data-pi]:last-child .pdm').value = '+.e2e.example'
     await __ok(); return !document.body.contains(m) && /e2e\\.example/.test(document.getElementById('body').textContent)`)
   await step('备份导出与恢复', `const bk = (await (await fetch('/api/backup')).json()).backup
