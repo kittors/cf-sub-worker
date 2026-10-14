@@ -40,7 +40,7 @@ const DEFAULT_SETTINGS = {
   domain: '',        // 本站域名，用于 DNS 策略与直连规则
   directDomains: [], // 额外直连域名
   directKeywords: [], // 额外直连关键词：域名里包含即直连，一个词覆盖各种后缀与子域名
-  directIPs: [],     // 额外直连 IP（如自建节点所在服务器，避免按 IP 连接时被兜底送进代理）
+  directIPs: [],     // 额外直连 IP 或网段（如自建节点所在服务器，避免按 IP 连接时被兜底送进代理）
   // 强制走代理的域名。规则生成在所有直连规则之前 —— 命中即停，所以这是唯一能
   // 从「整个域名直连」里把个别子域名拎出来的位置。
   // 实际用途：某个子域名在直连路径上被 TLS 劫持（拿到伪造证书、跳转到搜索引擎），
@@ -57,9 +57,10 @@ async function loadSettings() {
   if (!Array.isArray(s.dns.policies)) s.dns.policies = DEFAULT_DNS.policies
   if (!Array.isArray(s.dns.extraFilter)) s.dns.extraFilter = []
   if (!DNS_GROUPS.some(g => g.k === s.dns.selfGroup)) s.dns.selfGroup = 'remote'
-  // 备份恢复、直接改 KV 都可能带进不合格的词。读出来就筛掉，免得管理端原样提交回去被拒，
+  // 备份恢复、直接改 KV 都可能带进不合格的词和 IP。读出来就筛掉，免得管理端原样提交回去被拒，
   // 连带着 DNS 设置也存不了
   s.directKeywords = directKws(s.directKeywords)
+  s.directIPs = directCidrs(s.directIPs)
   return s
 }
 
@@ -562,6 +563,30 @@ function keywordErr(k) {
 const splitKeywords = a => (Array.isArray(a) ? a : []).flatMap(x => String(x || '').toLowerCase().split(/[\s,，、]+/)).filter(Boolean)
 // 读设置和生成订阅时都过一遍：备份恢复、直接改 KV 都可能带进不合格的词
 const directKws = a => [...new Set(splitKeywords(a).filter(k => !keywordErr(k)))]
+
+// 站点设置里的直连 IP：单个 IPv4，或者网段（CIDR，如 10.0.0.0/8）。和直连域名一样排在所有分流策略之前，
+// 网段太大会把一大片不相干的流量拖去直连，所以前缀设下限。格式按客户端的标准卡：mihomo、sing-box
+// 不认 256 这类越界段、不认前导 0，一条解析不了的 IP-CIDR 会让客户端把整份配置判为无效。
+// 主机位不为 0（10.64.1.0/10）客户端照样能吃，但多半是手误，指出正确写法让人自己改。
+// 这个函数会原样注入管理端页面做当场校验（见 editSettings 上方），所以只能用到 CIDR_MIN。
+// 返回不合格的原因，合格返回空串
+const CIDR_MIN = 8
+function cidrErr(x) {
+  const m = /^((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?:\/(3[0-2]|[12]?\d))?$/.exec(x)
+  if (!m) return '不是合法的 IPv4 地址或网段 —— 单个地址写 203.0.113.10，网段写 198.51.100.0/24'
+  if (m[2] === undefined) return ''
+  const n = Number(m[2])
+  if (n < CIDR_MIN) return `网段太大：直连 IP 排在所有分流策略之前，会把一大片不相干的流量也拖去直连。前缀至少要 /${CIDR_MIN}`
+  const ip = m[1].split('.').reduce((a, o) => a * 256 + Number(o), 0)
+  const net = ip - ip % 2 ** (32 - n)
+  if (net !== ip) return `不是网段的起始地址：/${n} 要写成 ${[24, 16, 8, 0].map(s => Math.floor(net / 2 ** s) % 256).join('.')}/${n}`
+  return ''
+}
+// 读设置和生成订阅时都过一遍：备份恢复、直接改 KV 都可能带进不合格的条目。
+// /32 就是单个地址，统一去掉，免得同一个 IP 两种写法各占一条
+const directCidrs = a => [...new Set((Array.isArray(a) ? a : []).map(x => String(x || '').trim().replace(/\/32$/, '')).filter(x => x && !cidrErr(x)))]
+// 写进规则时，单个地址补成 /32
+const cidrOf = x => x.includes('/') ? x : x + '/32'
 
 // 合并策略自身的域名与它引用的预置集，去重后保持顺序
 function policyDomains(p, lib) {
@@ -2586,12 +2611,15 @@ async function apiRoute(req, url, event) {
         if (bad) return json({ ok: false, msg: `直连关键词「${bad}」${keywordErr(bad)}` }, 400)
         directKeywords = [...new Set(kws)].slice(0, 100)
       }
+      // 以前这里把不合格的 IP 悄悄滤掉：接口回「保存成功」，那一条却没了。现在整份拒收并点名是哪一条
+      const ips = (Array.isArray(b.directIPs) ? b.directIPs : []).map(x => String(x || '').trim()).filter(Boolean)
+      const badIP = ips.find(cidrErr)
+      if (badIP) return json({ ok: false, msg: `直连 IP「${badIP}」${cidrErr(badIP)}` }, 400)
       const clean = {
         domain: host(b.domain || ''),
         directDomains: (b.directDomains || []).map(host).filter(Boolean).slice(0, 200),
         directKeywords,
-        directIPs: (b.directIPs || []).map(x => String(x).trim())
-          .filter(x => /^(\d{1,3}\.){3}\d{1,3}$/.test(x)).slice(0, 100),
+        directIPs: directCidrs(ips).slice(0, 100),
         proxyDomains: (b.proxyDomains || []).map(host).filter(Boolean).slice(0, 200),
         dns: cur.dns
       }
@@ -3195,8 +3223,8 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
     `  - IP-CIDR,127.0.0.1/32,DIRECT,no-resolve`,
     `  - IP-CIDR,::1/128,DIRECT,no-resolve`,
     // 节点服务器 IP 必须直连：程序若直接用 IP 连接（SSH、节点探测）匹配不到下面的域名规则，
-    // 会被 MATCH 兜底送进代理绕一圈回来，既慢又可能触发 Reality 握手失败。
-    ...(SET.directIPs || []).filter(ip => /^(\d{1,3}\.){3}\d{1,3}$/.test(String(ip))).map(ip => `  - IP-CIDR,${ip}/32,DIRECT,no-resolve`),
+    // 会被 MATCH 兜底送进代理绕一圈回来，既慢又可能触发 Reality 握手失败。网段同理
+    ...directCidrs(SET.directIPs).map(ip => `  - IP-CIDR,${cidrOf(ip)},DIRECT,no-resolve`),
     // 强制代理必须排在所有直连规则之前，否则永远轮不到它。
     // 同名的直连规则一并去掉：留着也永远匹配不到，只会让人以为它还在生效。
     ...FORCED.map(d => `  - DOMAIN-SUFFIX,${d},🚀 节点选择`),
@@ -3262,7 +3290,7 @@ async function ruleSource(m, prof) {
   if (!m.type || m.type === 'MATCH') return { kind: 'match' }
   const set = await loadSettings()
   const v = String(m.value || '').toLowerCase()
-  if (m.type === 'IP-CIDR') return { kind: (set.directIPs || []).some(ip => v === ip + '/32') ? 'directIP' : 'builtin' }
+  if (m.type === 'IP-CIDR') return { kind: directCidrs(set.directIPs).some(ip => v === cidrOf(ip)) ? 'directIP' : 'builtin' }
   // 关键词要先认：它和本站域名或某个直连域名写得一样时，下面只比值会认错来源
   if (m.target === 'DIRECT' && m.type === 'DOMAIN-KEYWORD' && directKws(set.directKeywords).includes(v)) return { kind: 'directKw' }
   if (m.target === 'DIRECT' && v === set.domain) return { kind: 'self' }
@@ -3569,7 +3597,7 @@ function genSB(up, policies, lib, own, st, chains, pool) {
   const forced = dl(SET.proxyDomains)
   const direct = [...(SELF ? [SELF] : []), ...dl(SET.directDomains)].filter(d => !forced.includes(d))
   const directKw = directKws(SET.directKeywords)
-  const directIPs = (SET.directIPs || []).filter(ip => /^(\d{1,3}\.){3}\d{1,3}$/.test(String(ip)))
+  const directIPs = directCidrs(SET.directIPs)
   const rules = [
     // 入站上的 sniff 在 1.13 起报错。嗅探与 DNS 劫持都改成规则动作，必须排在最前：
     // 后面的域名规则要靠嗅探拿到域名，hijack-dns 要靠嗅探认出 DNS 流量
@@ -3582,7 +3610,7 @@ function genSB(up, policies, lib, own, st, chains, pool) {
   if (forced.length) rules.push({ domain_suffix: forced, outbound: '🚀 节点选择' })
   if (direct.length) rules.push({ domain_suffix: direct, outbound: 'direct-out' })
   if (directKw.length) rules.push({ domain_keyword: directKw, outbound: 'direct-out' })
-  if (directIPs.length) rules.push({ ip_cidr: directIPs.map(x => x + '/32'), outbound: 'direct-out' })
+  if (directIPs.length) rules.push({ ip_cidr: directIPs.map(cidrOf), outbound: 'direct-out' })
   act.forEach(p => {
     const doms = policyDomains(p, lib)
     if (doms.length) rules.push({ domain_suffix: doms, outbound: p.name })
@@ -3871,10 +3899,7 @@ function genSR(blacklist, up, policies, lib, own, st, chains, pool) {
   const rules = []
   rules.push('IP-CIDR,127.0.0.1/32,DIRECT,no-resolve')
   rules.push('IP-CIDR,::1/128,DIRECT,no-resolve')
-  for (const ip of (SET.directIPs || [])) {
-    const cidr = String(ip).includes('/') ? ip : `${ip}/32`
-    rules.push(`IP-CIDR,${cidr},DIRECT,no-resolve`)
-  }
+  for (const ip of directCidrs(SET.directIPs)) rules.push(`IP-CIDR,${cidrOf(ip)},DIRECT,no-resolve`)
   for (const d of FORCED) rules.push(`DOMAIN-SUFFIX,${d},🚀 节点选择`)
   if (SET.domain && !FORCED.includes(SET.domain)) rules.push(`DOMAIN-SUFFIX,${SET.domain},DIRECT`)
   for (const d of (SET.directDomains || []).filter(d => !FORCED.includes(d))) rules.push(`DOMAIN-SUFFIX,${d},DIRECT`)
@@ -6486,6 +6511,9 @@ window.restoreLib = async key => {
 }
 
 // ================= 设置 =================
+// 直连 IP 的校验和服务端是同一个函数，原样搬进页面：两边判定不会走样，填错了当场就报
+const CIDR_MIN = ${CIDR_MIN}
+${cidrErr}
 window.editSettings = async () => {
   // 没加载到就别打开：拿一张空表单点保存，直连名单和强制代理名单会被整份清空
   if (!SET || !SET.ok || !SET.settings) return toast('站点设置还没加载出来，刷新页面后再试', true)
@@ -6504,17 +6532,18 @@ window.editSettings = async () => {
         <code>example.com</code> 和 <code>cdn.example.net</code>，各种后缀不用一个个列。
         它和直连域名一样排在所有分流策略之前，词太短会把不相干的网站也拖去直连（填 <code>ai</code> 连
         <code>openai.com</code> 都会直连），所以至少要 ${KW_MIN} 个字符。</div></div>
-    <div class="fg"><label class="lb" for="stip">额外直连 IP<span class="opt">每行一个</span></label>
+    <div class="fg"><label class="lb" for="stip">额外直连 IP<span class="opt">每行一个，可填网段</span></label>
       <textarea id="stip" placeholder="203.0.113.10" style="min-height:70px">\${esc(st.directIPs.join('\\n'))}</textarea>
-      <div class="hint">自建节点所在服务器的 IP 建议填这里：程序按 IP 直连时匹配不到域名规则，会被兜底送进代理绕一圈。</div></div>
+      <div class="hint">自建节点所在服务器的 IP 建议填这里：程序按 IP 直连时匹配不到域名规则，会被兜底送进代理绕一圈。
+        网段写成 <code>10.0.0.0/8</code> 这样；它同样排在所有分流策略之前，网段太大会把不相干的流量也拖去直连，所以前缀至少要 /${CIDR_MIN}。</div></div>
     <div class="fg"><label class="lb" for="stpx">强制走代理的域名<span class="opt">每行一个</span></label>
       <textarea id="stpx" placeholder="relay.example.com" style="min-height:70px">\${esc((st.proxyDomains||[]).join('\\n'))}</textarea>
       <div class="hint">规则生成在<b>所有直连规则之前</b>，是唯一能从「整个域名直连」里把个别子域名拎出来的位置。
         用途：某个子域名在直连时被劫持（证书报错、跳到不相干的网站），而同域名下别的服务又必须直连。</div></div>\`
   const box = await modal({ title:'站点设置', html, ok:'保存', wide:true, onSubmit: async b => {
     const lines2 = sel => b.querySelector(sel).value.split('\\n').map(x => x.trim()).filter(Boolean)
-    const bad = lines2('#stip').find(x => !/^(\\d{1,3}\\.){3}\\d{1,3}$/.test(x))
-    if (bad) return { msg:'「' + bad + '」不是合法的 IPv4 地址', field:'stip' }
+    const badIP = lines2('#stip').find(cidrErr)
+    if (badIP) return { msg:'「' + badIP + '」' + cidrErr(badIP), field:'stip' }
     // 不带点的会被当成顶级域名，只匹配 x.liblib 这种 —— 想填个词让各种后缀都命中的，填在这里
     // 不报错也不生效。新加的提醒一次；确实要整个顶级域名（如 cn）直连，再点一次保存就存
     const tld = lines2('#stdd').map(x => x.toLowerCase().replace(/^https?:\\/\\//, '').replace(/[\\/:?#].*$/, '').replace(/^\\*?\\./, ''))

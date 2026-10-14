@@ -217,6 +217,18 @@ try {
   await step('站点设置：非法 IP 就地报错', `editSettings(); await __until(__top); const m = __top(); m.querySelector('#stip').value = '1.2.3'; await __ok()
     const e = (m.querySelector('.ferr') || {}).textContent || ''; m.querySelector('#stip').value = '203.0.113.10'; await __ok()
     return { '报错': /IPv4/.test(e), '改对后保存': !document.body.contains(m) }`)
+  await step('站点设置：直连 IP 填网段', `editSettings(); await __until(__top); let m = __top()
+    m.querySelector('#stip').value = '203.0.113.10\\n198.51.100.1/24'; await __ok()
+    const e = (m.querySelector('.ferr') || {}).textContent || '', marked = !!m.querySelector('#stip.bad')
+    m.querySelector('#stip').value = '203.0.113.10\\n198.51.100.0/24'; await __ok()
+    const saved = !document.body.contains(m) && JSON.stringify(SET.settings.directIPs) === '["203.0.113.10","198.51.100.0/24"]'
+    const shown = await __until(() => /198\\.51\\.100\\.0\\/24/.test(document.getElementById('body').textContent))
+    const note = matchHTML(await api('/api/match', { q: '198.51.100.77' }))
+    editSettings(); await __until(__top); m = __top(); m.querySelector('#stip').value = '203.0.113.10'; await __ok()
+    return { '主机位不为 0 当场报错，给出正确写法': /要写成 198\\.51\\.100\\.0\\/24/.test(e), '错误标在 IP 框上': marked,
+      '网段保存成功': saved, '设置页列出': !!shown,
+      '规则测试命中网段、说明来自直连 IP': /IP-CIDR,198\\.51\\.100\\.0\\/24,DIRECT/.test(note) && /直连 IP/.test(note),
+      '复原': !document.body.contains(m) && JSON.stringify(SET.settings.directIPs) === '["203.0.113.10"]' }`)
   await step('站点设置：直连关键词', `editSettings(); await __until(__top); let m = __top()
     m.querySelector('#stkw').value = 'e2ekw\\nai'; await __ok()
     const short = (m.querySelector('.ferr') || {}).textContent || '', marked = !!m.querySelector('#stkw.bad')

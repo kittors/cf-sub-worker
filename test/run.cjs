@@ -14,7 +14,7 @@ global.CONF = {
   delete: async k => { delete KV[k] },
 }
 eval(fs.readFileSync(require('path').join(__dirname,'..','worker.js'), 'utf8') +
-  '\n;global.__t={genClash,genSB,genShare,parseProxyLine,REGIONS,JUNK,unquote,applyNaming,DEFAULT_POLICIES,PRESETS,policyDomains,resolveTarget,policyMembers,resolveTargets,targetList,DEFAULT_NODES,shareLink,adminHTML,aiPrimary,applyProfile,DEFAULT_PROFILES,profilePolicies,DEFAULT_SETTINGS,parseUserinfo,parseNotes,mergeMeta,JUNK,toBytes,splitFeed,looksBase64,b64decode,scrub,flagRegion,parseShareLine,parseBlockNode,parsePasted,feedParse,triesMsg,feedFormat,nestFlow,parseFlow,toSB,regionOf,apiRoute,hmac,sessionSecret,sha256,makeCookie,DEFAULT_NODES,resolveChains,chainLandingWarn,resolveTarget,contentDisposition,DEFAULT_DNS,DNS_GROUPS,shareToOwn,genSR,detectFmt,hashPassword,verifyPassword,safeEq,usageOf,renderSub,matchRules,groupMembers,matchHost,inCidr4,libRefs,handle,adminRoute,BACKUP_KEYS,recordHit,strictLost,sessCookie,ipBucket,loginGate,ruleSource,flowVal,cleanDomain,splitDomains,ruleName,sbPorts,ssPlugin,ownToSB,sbDnsServer,sbTransport,kvOut,parseSSBody,collectFlow,realityOk}')
+  '\n;global.__t={genClash,genSB,genShare,parseProxyLine,REGIONS,JUNK,unquote,applyNaming,DEFAULT_POLICIES,PRESETS,policyDomains,resolveTarget,policyMembers,resolveTargets,targetList,DEFAULT_NODES,shareLink,adminHTML,aiPrimary,applyProfile,DEFAULT_PROFILES,profilePolicies,DEFAULT_SETTINGS,parseUserinfo,parseNotes,mergeMeta,JUNK,toBytes,splitFeed,looksBase64,b64decode,scrub,flagRegion,parseShareLine,parseBlockNode,parsePasted,feedParse,triesMsg,feedFormat,nestFlow,parseFlow,toSB,regionOf,apiRoute,hmac,sessionSecret,sha256,makeCookie,DEFAULT_NODES,resolveChains,chainLandingWarn,resolveTarget,contentDisposition,DEFAULT_DNS,DNS_GROUPS,shareToOwn,genSR,detectFmt,hashPassword,verifyPassword,safeEq,usageOf,renderSub,matchRules,groupMembers,matchHost,inCidr4,libRefs,handle,adminRoute,BACKUP_KEYS,recordHit,strictLost,sessCookie,ipBucket,loginGate,ruleSource,flowVal,cleanDomain,splitDomains,ruleName,sbPorts,ssPlugin,ownToSB,sbDnsServer,sbTransport,kvOut,parseSSBody,collectFlow,realityOk,cidrErr,directCidrs,cidrOf,CIDR_MIN}')
 const T = global.__t
 
 let pass = 0, fail = 0
@@ -1900,8 +1900,8 @@ sec('46. 全部表单：错误显示在字段下方，不清空重填')
   ok(/已有同名策略/.test(ui), '策略重名会被拦下')
   // 域名集：空的不会产生任何规则
   ok(/空域名集不会产生任何规则/.test(ui), '域名集要求至少一个域名')
-  // 站点设置：IP 格式当场校验，不必等服务端
-  ok(/不是合法的 IPv4 地址/.test(ui), '直连 IP 前端就校验格式')
+  // 站点设置：IP 格式当场校验，不必等服务端。用的是注入进页面的服务端同一个函数
+  ok(/lines2\('#stip'\)\.find\(cidrErr\)/.test(ui), '直连 IP 前端就校验格式')
   // DNS：三组各自的约束
   ok(/引导 DNS 必须是纯 IP，「/.test(ui), '引导 DNS 校验并指出是哪一条不合格')
   ok(/不是有效地址 —— 要 https:\/\/ 开头的 DoH/.test(ui), '其它组校验地址格式')
@@ -1930,10 +1930,15 @@ sec('47. 前端正则不能被模板字符串吃掉反斜杠')
     ok(!portRe.test('abc') && !portRe.test('44a') && !portRe.test(''), '非数字被拒')
   }
 
-  const ipRe = grab(/\.find\(x => !(\/\^\([^)]*\)[^)]*?\/)\.test\(x\)\)/, '直连 IP 校验')
-  if (ipRe) {
-    ok(ipRe.test('203.0.113.10') && ipRe.test('1.2.3.4'), '合法 IPv4 通过')
-    ok(!ipRe.test('abc') && !ipRe.test('1.2.3'), '非 IP 被拒')
+  // 直连 IP 的校验是把服务端函数原样注入页面的：从页面里抠出那一段实跑，判定必须和服务端一致
+  const ipAt = ui.indexOf('const CIDR_MIN = '), ipEnd = ui.indexOf('window.editSettings', ipAt)
+  ok(ipAt > 0 && ipEnd > ipAt, '找得到注入页面的直连 IP 校验')
+  if (ipAt > 0 && ipEnd > ipAt) {
+    const feErr = new Function(ui.slice(ipAt, ipEnd) + '\nreturn cidrErr')()
+    const cases = ['203.0.113.10', '1.2.3.4', '198.51.100.0/24', '10.0.0.0/8', '203.0.113.10/32', '10.64.1.0/10', '10.0.0.0/7', '203.0.113.256', '10.0.0.010', '10.0.0.0/33', '1.2.3', 'abc']
+    const diff = cases.filter(x => feErr(x) !== T.cidrErr(x))
+    ok(diff.length === 0, '页面里的校验与服务端判定逐条一致' + (diff.length ? '：' + diff.join(', ') : ''))
+    ok(!feErr('203.0.113.10') && !feErr('198.51.100.0/24') && !!feErr('abc') && !!feErr('1.2.3'), '地址和网段通过，非 IP 被拒')
   }
 
   // 兜底：扫描已知的「被吃掉」残骸形态
@@ -3393,6 +3398,74 @@ sec('85. 站点设置的直连关键词')
   ok(/\/关键词\/\.test\(r\.msg/.test(ui), '服务端拒收时错误显示在关键词输入框旁')
   ok(/src\.kind === 'directKw'/.test(ui), '规则测试页能说明来源')
   ok(/没有点，会被当成顶级域名/.test(ui) && /b\.__tld !== tld\.join\(\)/.test(ui), '直连域名里新填了不带点的词会提醒一次，指向关键词')
+  restore()
+}
+
+sec('86. 站点设置的直连 IP 支持网段')
+{
+  // 内网、组网工具的地址段一条网段就能覆盖，不必一个个列 IP。以前只认单个 IPv4：
+  // 前端直接拒收网段；绕过前端提交的，服务端还会悄悄滤掉、照样回「保存成功」
+  const restore = keep70(['settings'])
+  const save = body => call70('/api/settings', { domain: '', directDomains: [], ...body })
+  const ips = r => String(((r.body || {}).settings || {}).directIPs || '')
+  const r1 = await save({ directIPs: ['203.0.113.10', ' 198.51.100.0/24 ', '10.0.0.0/8', '203.0.113.10/32'] })
+  ok(r1.status === 200 && ips(r1) === '203.0.113.10,198.51.100.0/24,10.0.0.0/8', '单个地址与网段都能存，/32 当成同一个地址去重：' + ips(r1))
+  for (const [x, re, why] of [
+    ['10.64.1.0/10', /要写成 10\.64\.0\.0\/10/, '主机位不为 0：拒收并给出正确写法'],
+    ['10.0.0.0/7', /网段太大/, '前缀小于 /8：拒收'],
+    ['0.0.0.0/0', /网段太大/, '整个 IPv4 空间：拒收'],
+    ['203.0.113.256', /不是合法的 IPv4/, '越界的段：拒收'],
+    ['10.0.0.010', /不是合法的 IPv4/, '前导 0（mihomo 解析不了，整份配置作废）：拒收'],
+    ['10.0.0.0/33', /不是合法的 IPv4/, '前缀超过 32：拒收'],
+    ['2001:db8::/32', /不是合法的 IPv4/, 'IPv6：拒收'],
+  ]) {
+    const r = await save({ directIPs: ['203.0.113.10', x] })
+    ok(r.status === 400 && r.body.msg.includes('「' + x + '」') && /IP/.test(r.body.msg) && re.test(r.body.msg), why + '：' + r.body.msg)
+  }
+  ok(String(JSON.parse(KV['settings']).directIPs) === ips(r1), '被拒的几次都没有写进 KV，也没有悄悄丢掉某一条')
+
+  // 三种格式都生成：单个地址补成 /32，网段原样
+  const st = { ...T.DEFAULT_SETTINGS, domain: 'sub.example.com', directDomains: [], directIPs: ['203.0.113.10', '198.51.100.0/24'], proxyDomains: [] }
+  const cy = T.genClash(false, up, P, LIB, OWN, st)
+  const L = cy.split('\n').map(l => l.trim())
+  ok(L.includes('- IP-CIDR,203.0.113.10/32,DIRECT,no-resolve') && L.includes('- IP-CIDR,198.51.100.0/24,DIRECT,no-resolve'), 'Clash 生成单个地址与网段两条规则')
+  if (yaml) { const d = yaml.load(cy); ok(clashRefs(d).length === 0, 'YAML 合法、无悬空引用') }
+  const hit = T.matchRules(cy, '198.51.100.77')
+  ok(hit.target === 'DIRECT' && hit.value === '198.51.100.0/24', '网段里的地址命中网段那条：' + hit.rule)
+  ok(T.matchRules(cy, '192.0.2.1').value !== '198.51.100.0/24', '网段外的地址不命中')
+  const sbText = T.genSB(up, P, LIB, OWN, st)
+  sbOk('sing-box 结构校验', sbText)
+  const sbIP = s => (JSON.parse(s).route.rules.find(r => r.ip_cidr && r.outbound === 'direct-out') || {}).ip_cidr
+  ok(String(sbIP(sbText)) === '203.0.113.10/32,198.51.100.0/24', 'sing-box 的 ip_cidr 同样两条：' + sbIP(sbText))
+  const S = T.genSR(false, up, P, LIB, OWN, st).split('\n')
+  ok(S.includes('IP-CIDR,203.0.113.10/32,DIRECT,no-resolve') && S.includes('IP-CIDR,198.51.100.0/24,DIRECT,no-resolve'), 'Shadowrocket 同样两条')
+
+  // 生成时再筛一遍：备份恢复、直接改 KV 带进来的脏数据不能生成坏规则 ——
+  // 一条解析不了的 IP-CIDR 会让 mihomo 拒掉整份配置。Shadowrocket 以前完全不筛，原样往外写
+  const dirty = { ...st, directIPs: ['198.51.100.0/24', '203.0.113.999', '10.64.1.0/10', '0.0.0.0/0', '203.0.113.10/32', '203.0.113.10', null, '', 'x'] }
+  const want = 'IP-CIDR,198.51.100.0/24,DIRECT,no-resolve|IP-CIDR,203.0.113.10/32,DIRECT,no-resolve'
+  const own = l => /^IP-CIDR,/.test(l) && !/^IP-CIDR,(127\.0\.0\.1|::1)\//.test(l)
+  const cRules = T.genClash(false, up, P, LIB, OWN, dirty).split('\n').map(l => l.trim().replace(/^- /, '')).filter(own)
+  ok(cRules.join('|') === want, 'Clash：脏数据被筛掉、/32 去重：' + cRules.join('|'))
+  const sRules = T.genSR(false, up, P, LIB, OWN, dirty).split('\n').filter(own)
+  ok(sRules.join('|') === want, 'Shadowrocket：同样筛掉：' + sRules.join('|'))
+  ok(String(sbIP(T.genSB(up, P, LIB, OWN, dirty))) === '198.51.100.0/24,203.0.113.10/32', 'sing-box：同样筛掉')
+
+  // 脏数据读出来就筛掉：DNS 编辑器是把整份设置原样提交回去的，带着坏 IP 会被拒，DNS 也跟着存不了
+  KV['settings'] = JSON.stringify(dirty)
+  const raw = await call70('/api/settings')
+  ok(ips(raw) === '198.51.100.0/24,203.0.113.10', '读出来时已筛掉不合格的条目：' + ips(raw))
+  ok((await call70('/api/settings', { ...raw.body.settings, dns: { ...raw.body.settings.dns, ipv6: false } })).status === 200, '整份原样提交回去（DNS 编辑器的存法）不被拒')
+
+  // 规则测试：走真实接口，说明命中的是站点设置里的直连 IP
+  KV['settings'] = JSON.stringify(st)
+  const m = await call70('/api/match', { q: '198.51.100.77' })
+  ok(m.body.ok && m.body.target === 'DIRECT' && m.body.type === 'IP-CIDR' && (m.body.src || {}).kind === 'directIP', '规则测试命中网段，来源标成「直连 IP」：' + JSON.stringify(m.body.src))
+  ok(((await call70('/api/match', { q: '203.0.113.10' })).body.src || {}).kind === 'directIP', '单个地址照旧认得出来源')
+
+  const ui = T.adminHTML(true, true)
+  ok(/每行一个，可填网段/.test(ui) && ui.includes('前缀至少要 /' + T.CIDR_MIN), '设置弹窗写明能填网段和前缀下限，与服务端是同一个常量')
+  ok(/\/IP\/\.test\(r\.msg/.test(ui), '服务端拒收时错误显示在 IP 输入框旁')
   restore()
 }
 
