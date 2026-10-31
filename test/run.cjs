@@ -1841,7 +1841,18 @@ sec('45. 自有节点：分享链接快捷添加')
 
   // 自有节点只支持这两种协议，其它要说明白而不是静默失败
   const tj = S('trojan://pwd@a.example.com:443#T')
-  ok(tj && /只支持 VLESS Reality 与 Hysteria2/.test(tj.err || ''), '不支持的协议给出明确说明')
+  ok(tj && /只支持 VLESS、Hysteria2 与 AnyTLS/.test(tj.err || ''), '不支持的协议给出明确说明')
+  const at = S('anytls://pw@a.example.com:28443?sni=a.example.com#AT')
+  ok(at && at.node && at.node.type === 'anytls' && at.node.u === 'pw' && at.node.sni === 'a.example.com', 'anytls 分享链接能导入自有节点')
+  {
+    const AOWN = { at1: { name: 'AT-1', type: 'anytls', s: '1.2.3.4', p: 28443, u: 'p:w#1', sni: 'a.example.com' } }
+    const cyA = yaml.load(T.genClash(false, [], P, LIB, AOWN, SET))
+    const px = (cyA.proxies || []).find(x => x.name === 'AT-1')
+    ok(px && px.type === 'anytls' && px.password === 'p:w#1' && px.sni === 'a.example.com' && px.port === 28443 && px['skip-cert-verify'] === false, 'anytls 自有节点在 Clash 里字段齐全')
+    const sbA = T.ownToSB(AOWN.at1)
+    ok(sbA && sbA.type === 'anytls' && sbA.tls.server_name === 'a.example.com' && sbA.password === 'p:w#1', 'anytls 自有节点能转成 sing-box outbound')
+    ok(/^anytls:\/\/p%3Aw%231@1\.2\.3\.4:28443\?sni=a\.example\.com#AT-1$/.test(T.shareLink({ name: 'AT-1', own: true, o: AOWN.at1 })), 'anytls 自有节点分享链接')
+  }
   ok(S('随便一段文字') === null && S('') === null, '非链接返回 null')
 
   const ui = T.adminHTML(true, true)

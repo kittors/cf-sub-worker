@@ -1688,8 +1688,12 @@ function shareToOwn(link) {
   if (!kv) return null
   const v = k => kv[k] === undefined ? '' : unquote(kv[k])
   const t = v('type')
-  if (t !== 'vless' && t !== 'hysteria2')
-    return { err: `这条链接是 ${t} 协议，自有节点目前只支持 VLESS Reality 与 Hysteria2` }
+  if (t !== 'vless' && t !== 'hysteria2' && t !== 'anytls')
+    return { err: `这条链接是 ${t} 协议，自有节点目前只支持 VLESS、Hysteria2 与 AnyTLS` }
+  if (t === 'anytls') {
+    const sv = v('skip-cert-verify')
+    return { node: { name: kv._name || '', type: t, s: v('server'), p: v('port'), u: v('password'), sni: v('sni') || v('servername'), insecure: sv === 'true' || sv === '1' } }
+  }
   const o = { name: kv._name || '', type: t, s: v('server'), p: v('port') }
   if (t === 'vless') {
     o.u = v('uuid')
@@ -2683,7 +2687,7 @@ async function apiRoute(req, url, event) {
         const key = String(k).replace(/[^\w-]/g, '').slice(0, 24)
         if (!key) return json({ ok: false, msg: '节点标识只能是字母数字和连字符' }, 400)
         const name = String(v.name || '').trim().slice(0, 32)
-        const type = v.type === 'hysteria2' ? 'hysteria2' : 'vless'
+        const type = v.type === 'hysteria2' ? 'hysteria2' : v.type === 'anytls' ? 'anytls' : 'vless'
         if (!name) return json({ ok: false, msg: '节点名称不能为空' }, 400)
         if (!v.s || !v.p || !v.u) return json({ ok: false, msg: `「${name}」缺少服务器/端口/密钥` }, 400)
         const n = { name, type, s: String(v.s).trim(), p: parseInt(v.p, 10) || 443, u: String(v.u).trim(), sni: String(v.sni || '').trim() }
@@ -2703,6 +2707,9 @@ async function apiRoute(req, url, event) {
             if (!/^([0-9a-fA-F]{2}){0,8}$/.test(n.sid)) return json({ ok: false, msg: `「${name}」的 ShortId 格式不对：应是十六进制、位数为偶数、最多 16 位` }, 400)
             n.flow = net === 'tcp' ? (v.flow || 'xtls-rprx-vision') : ''
           }
+        } else if (type === 'anytls') {
+          // AnyTLS：只有密码 + TLS。证书不可信（自签/IP）时置 insecure
+          if (v.insecure) n.insecure = true
         } else {
           if (v.ports) n.ports = String(v.ports).trim()
           // 空就是不混淆。以前把空值兜底成 salamander，配上空密码，mihomo 直接拒绝整份配置
@@ -3033,6 +3040,9 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
             : [`    network: xhttp`, `    xhttp-opts:`, `      path: /`, `      mode: auto`]))
       }
       L.push(`    udp: true`)
+    } else if (n.type === 'anytls') {
+      L.push(`    type: anytls`, `    server: ${Y(String(n.s))}`, `    port: ${n.p}`, `    password: ${Y(String(n.u))}`,
+        `    client-fingerprint: chrome`, `    udp: true`, `    sni: ${Y(String(n.sni || n.s))}`, `    skip-cert-verify: ${n.insecure ? 'true' : 'false'}`)
     } else {
       L.push(
         `    type: hysteria2`,
@@ -3492,6 +3502,9 @@ function ownToSB(n) {
     if (flow) o.flow = flow
     return o
   }
+  if (n.type === 'anytls') {
+    return { type: 'anytls', tag: n.name, server: n.s, server_port: n.p, password: n.u, tls: { enabled: true, server_name: n.sni || n.s, insecure: !!n.insecure, utls: { enabled: true, fingerprint: 'chrome' } } }
+  }
   const o = { type: 'hysteria2', tag: n.name, server: n.s, server_port: n.p, password: n.u, tls: { enabled: true, server_name: n.sni, insecure: true } }
   if (n.obfs && n.opwd) {
     if (n.obfs !== 'salamander') return null
@@ -3734,6 +3747,11 @@ function ownToSR(n) {
     ]
     return srLine(n.name, 'hysteria2', n.s, n.p, params)
   }
+  if (n.type === 'anytls') {
+    if (!n.u || !n.s || !n.p) return null
+    const params = [srParam('password', n.u), 'tls=true', srParam('peer', n.sni || n.s), n.insecure ? 'skip-cert-verify=true' : null, 'udp=true']
+    return srLine(n.name, 'anytls', n.s, n.p, params)
+  }
   return null
 }
 
@@ -3972,6 +3990,11 @@ function shareLink(n) {
         else { qs.set('type', 'xhttp'); qs.set('path', '/'); qs.set('mode', 'auto') }
       }
       return `vless://${encodeURIComponent(o.u)}@${hostPart(o.s)}:${o.p}?${qs}#${tag}`
+    }
+    if (o.type === 'anytls') {
+      const q = new URLSearchParams({ sni: o.sni || o.s })
+      if (o.insecure) q.set('insecure', '1')
+      return `anytls://${encodeURIComponent(o.u)}@${hostPart(o.s)}:${o.p}?${q}#${tag}`
     }
     const qs = new URLSearchParams({ sni: o.sni || '', insecure: '1' })
     if (o.obfs && o.opwd) { qs.set('obfs', o.obfs); qs.set('obfs-password', o.opwd) }
@@ -5416,7 +5439,7 @@ function viewNode(){
   return h + '<div class="foot anim" style="animation-delay:.14s">节点每小时自动刷新，上游故障时沿用缓存</div>'
 }
 
-const protoName = n => n.type === 'vless' ? (n.net === 'ws' ? 'VLESS WS' : n.net === 'xhttp' ? 'VLESS XHTTP' : 'VLESS Reality') : 'Hysteria2'
+const protoName = n => n.type === 'anytls' ? 'AnyTLS' : n.type === 'vless' ? (n.net === 'ws' ? 'VLESS WS' : n.net === 'xhttp' ? 'VLESS XHTTP' : 'VLESS Reality') : 'Hysteria2'
 function ownCardInner(){
   const ow = (OWN && OWN.own) || {}
   let h = \`<div class="ttl">自有节点<span class="sub">自建服务器</span><span class="sp">
@@ -6577,7 +6600,7 @@ window.editOwn = async (key) => {
     <div class="fg"><label class="lb" for="on">节点名称</label><input id="on" value="\${esc(n.name)}" placeholder="如 美西-AI-Vision" maxlength="32">
       <div class="hint">会作为节点名出现在客户端里，也是分流策略里选择它时看到的名字。</div></div>
     <div class="fg"><label class="lb">协议</label>
-      \${selectHTML('ot', [{v:'vless',label:'VLESS'},{v:'hysteria2',label:'Hysteria2'}], n.type)}</div>
+      \${selectHTML('ot', [{v:'vless',label:'VLESS'},{v:'hysteria2',label:'Hysteria2'},{v:'anytls',label:'AnyTLS'}], n.type)}</div>
     <div class="fg"><label class="lb" for="os">服务器 / 端口</label>
       <div class="row"><input id="os" class="mono" value="\${esc(n.s)}" placeholder="cloud.example.com" spellcheck="false">
         <input id="op" class="mono" value="\${esc(String(n.p||443))}" placeholder="443" inputmode="numeric" style="max-width:110px"></div></div>
@@ -6689,6 +6712,8 @@ window.editOwn = async (key) => {
       np.pk = val('opk'); np.sid = val('osid')
       np.net = selValue(b.querySelector('#onet'))
       np.flow = np.net === 'tcp' ? 'xtls-rprx-vision' : ''
+    } else if (t === 'anytls') {
+      if (n.insecure) np.insecure = true
     } else {
       np.ports = val('oports'); np.obfs = val('oobfs'); np.opwd = val('oopwd')
     }
