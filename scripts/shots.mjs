@@ -19,7 +19,7 @@ const SHOTS = [
   { file: '01-nodes.png', hash: 'node', w: 1080, h: 1000 },
   { file: '02-subs.png', hash: 'sub', w: 1080, h: 1000 },
   { file: '03-policies.png', hash: 'pol', w: 1080, h: 1000 },
-  { file: '04-editor.png', hash: 'pol', w: 1080, h: 1000, js: 'editPol(3)' },
+  { file: '04-editor.png', hash: 'pol', w: 1080, h: 1000, js: 'editPol(5)' },
   { file: '05-preview.png', hash: 'sub', w: 1080, h: 1000, js: 'previewSub(0)', wait: 900 },
   { file: '06-match.png', hash: 'pol', w: 1080, h: 1000,
     js: `document.getElementById('mq').scrollIntoView({block:'end'}); window.scrollBy(0, 360); await runMatch('gemini.google.com')` },

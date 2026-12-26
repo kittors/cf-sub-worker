@@ -170,15 +170,32 @@ try {
 
   sec('分流策略')
   await page('pol')
-  await step('策略列表', `return { '12 条': document.querySelectorAll('#pollist .pol').length === 12, '没有失效误报': !document.querySelector('#body .alert'), '地区目标有名字': /日本/.test(document.querySelector('#pollist .pol .tgts').textContent) }`)
+  await step('策略列表', `return { '14 条': document.querySelectorAll('#pollist .pol').length === 14, '没有失效误报': !document.querySelector('#body .alert'), '地区目标有名字': /日本/.test(document.querySelectorAll('#pollist .pol .tgts')[2].textContent) }`)
   await step('新建策略：缺规则就地报错，补上后保存', `editPol(null); await __until(__top); const m = __top(); m.querySelector('#pn').value = '🧪 E2E'; await __ok()
     const e = (m.querySelector('.ferr') || {}).textContent || ''; m.querySelector('#pd').value = 'e2e.example'; await __ok()
-    await __until(() => document.querySelectorAll('#pollist .pol').length === 13); return { '缺规则提示': /至少要有一条/.test(e), '保存成功': document.querySelectorAll('#pollist .pol').length === 13 }`)
+    await __until(() => document.querySelectorAll('#pollist .pol').length === 15); return { '缺规则提示': /至少要有一条/.test(e), '保存成功': document.querySelectorAll('#pollist .pol').length === 15 }`)
   await step('规则测试', `await runMatch('www.e2e.example'); const a = document.getElementById('mres').textContent
     await runMatch('https://www.youtube.com/watch?v=1'); const y = document.getElementById('mres').textContent
     await runMatch('192.0.2.77'); const ip = document.getElementById('mres').textContent
     return { '命中新策略': /E2E/.test(a), 'YouTube 走日本': /YouTube/.test(y) && /日本/.test(y), 'IP 落到兜底并说明': /兜底/.test(ip) && /IP/.test(ip) }`)
-  await step('删除新策略', `const i = POL.policies.findIndex(p => p.name === '🧪 E2E'); delPol(i); await __until(__top); await __ok(); await __until(() => document.querySelectorAll('#pollist .pol').length === 12); return true`)
+  await step('删除新策略', `const i = POL.policies.findIndex(p => p.name === '🧪 E2E'); delPol(i); await __until(__top); await __ok(); await __until(() => document.querySelectorAll('#pollist .pol').length === 14); return true`)
+  await step('限量节点：标记后策略页说明、缺下载策略可一键补上、规则测试改走不限量线路', `
+    const own = (await (await fetch('/api/own')).json()).own; own.usV2.metered = true
+    const post = (u, b) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json())
+    const before = JSON.parse(JSON.stringify(POL.policies))
+    await post('/api/own', { own }); await post('/api/policies', { pf: '', policies: before.filter(p => p.id !== 'dl' && p.id !== 'dlcn') })
+    OWN = null; POL = null; await dash(true); await __until(() => document.querySelector('#body .alert.info'))
+    const info = document.querySelector('#body .alert.info').textContent
+    addDlPol(); await __until(() => document.querySelectorAll('#pollist .pol').length === 14)
+    const first = POL.policies.slice(0, 2).map(p => p.id).join(), nag = /还没有单独的策略/.test(document.querySelector('#body .alert.info').textContent)
+    const shadow = document.querySelectorAll('#pollist .pol .tag.warn').length
+    await runMatch('unknown-site.example'); const m = document.getElementById('mres').textContent
+    OWN = await (await fetch('/api/own')).json(); editOwn('usV2'); await __until(__top); const sw = __top().querySelector('#om'); const on = sw.getAttribute('aria-checked') === 'true'
+    sw.click(); await __ok(); await __until(() => !__top())
+    const after = (await (await fetch('/api/own')).json()).own
+    await post('/api/policies', { pf: '', policies: before }); OWN = null; POL = null; await dash(true); await __until(() => document.querySelectorAll('#pollist .pol').length === 14)
+    return { '说明了谁是限量节点': /美西-Reality/.test(info) && /还没有单独的策略/.test(info), '补在最前面，提醒随之消失': first === 'dlcn,dl' && !nag, '标出轮不到的域名': shadow > 0,
+      '没命中规则的走不限量线路': /不限量线路/.test(m), '编辑表单里开关是开的': on, '关掉后落库': !after.usV2.metered }`)
   // 多选勾完不收起，面板挂在 body 上。这时直接点保存，勾选不能丢（曾经存成空数组）
   await step('多选目标：面板没收起就点保存，勾选照样落库', `const before = JSON.parse(JSON.stringify(POL.policies[0].target))
     editPol(0); await __until(__top); const m = __top()

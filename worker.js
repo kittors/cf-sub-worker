@@ -424,12 +424,13 @@ const PRESETS = {
     'openaiapi-site.azureedge.net','production-openaicom-storage.azureedge.net',
     'openaicomproductionae4b.blob.core.windows.net','openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net'
   ]},
-  ai: { name: 'AI 服务', hint: 'Claude / DeepSeek / Copilot 等；Gemini 归 google 预置集', domains: [
+  // 只放必须从固定出口出去的境外 AI。国内能直连的（DeepSeek、Kimi、智谱）不在这里，否则白绕一圈；
+  // huggingface.co 归「大文件下载」：它主要是下模型，放这里会让几十 GB 走 AI 的出口
+  ai: { name: 'AI 服务', hint: 'Claude / Grok / Copilot 等；Gemini 归 google 预置集', domains: [
     'anthropic.com','claude.ai','api.anthropic.com',
     'cohere.ai','api.cohere.ai','mistral.ai','api.mistral.ai',
     'perplexity.ai','perplexity.com','githubcopilot.com','copilot.microsoft.com',
-    'huggingface.co','together.xyz','fireworks.ai','groq.com','api.groq.com',
-    'deepseek.com','api.deepseek.com','x.ai','grok.com','moonshot.cn','bigmodel.cn'
+    'together.xyz','fireworks.ai','groq.com','api.groq.com','x.ai','grok.com'
   ]},
   aitest: { name: 'IP 检测', hint: '验证出口用，务必与服务端 ai-proxy 表保持一致', domains: [
     'ping0.cc','ip.net.coffee'
@@ -486,6 +487,29 @@ const PRESETS = {
     'rubygems.org','crates.io','golang.org','go.dev',
     'stackoverflow.com','stackexchange.com','sourceforge.net','jsdelivr.net','unpkg.com'
   ]},
+  // 下载类拆成两份：国内能直连的不占任何代理流量，剩下的才走代理。两份都要排在 Google、AI、开发者
+  // 这些更宽的规则之前，否则 dl.google.com 会先命中 google.com，跟着 Google 的出口走。
+  // storage.googleapis.com 不能放进来：Google 账号体系和 Gemini 也用它，得和 google 预置集同出口
+  downloadcn: { name: '国内直连下载', hint: 'Chrome / Office / Windows / Steam 等安装包，国内可直连', domains: [
+    'dl.google.com','gvt1.com',
+    'officecdn.microsoft.com','officecdn.microsoft.com.edgesuite.net','download.microsoft.com',
+    'prss.microsoft.com','delivery.mp.microsoft.com','windowsupdate.com','vscode-cdn.net',
+    'steamcontent.com','download.nvidia.com','swcdn.apple.com','download.jetbrains.com','download-cdn.jetbrains.com'
+  ]},
+  download: { name: '大文件下载', hint: 'HuggingFace / GitHub 附件 / Docker 镜像 / 各语言依赖包', domains: [
+    'huggingface.co','hf.co',
+    'release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com',
+    'media.githubusercontent.com','codeload.github.com','pkg-containers.githubusercontent.com','ghcr.io',
+    'registry-1.docker.io','production.cloudflare.docker.com','production.cloudfront.docker.com',
+    'quay.io','registry.k8s.io',
+    'registry.npmjs.org','registry.yarnpkg.com','files.pythonhosted.org','static.crates.io',
+    'proxy.golang.org','repo.maven.apache.org','repo1.maven.org','services.gradle.org','plugins.gradle.org',
+    'nodejs.org','cdn.playwright.dev','formulae.brew.sh',
+    'download.pytorch.org','repo.anaconda.com','conda.anaconda.org',
+    'ollama.com','registry.ollama.ai','r2.cloudflarestorage.com','downloads.sourceforge.net','dl.sourceforge.net',
+    // 这几家的 Akamai 节点国内能连，但只有几 KB/s
+    'steamcdn-a.akamaihd.net','epicgames-download1.akamaized.net','ardownload2.adobe.com','ardownload3.adobe.com'
+  ]},
   crypto: { name: '加密货币', hint: '交易所与行情站', domains: [
     'binance.com','binance.us','okx.com','bybit.com','coinbase.com',
     'kraken.com','huobi.com','gate.io','kucoin.com','bitfinex.com',
@@ -503,6 +527,9 @@ const PRESETS = {
 //   all              全部节点     direct / reject       直连 / 拒绝
 // strict=true 时策略组内只放目标本身，节点不可用即失败，不会静默回落到别处。
 const DEFAULT_POLICIES = [
+  // 下载排最前：安装包和模型动辄几 GB，要赶在 Google、AI 这些点名自建节点的策略之前截下来
+  { id:'dlcn',    name:'📦 直连下载',  target:'direct',     strict:false, presets:['downloadcn'], domains:[], keywords:[], processes:[], enabled:true },
+  { id:'dl',      name:'⬇️ 大文件下载', target:'all',       strict:false, presets:['download'], domains:[], keywords:[], processes:[], enabled:true },
   { id:'youtube', name:'📺 YouTube',  target:'region:jp',  strict:false, presets:['youtube'], domains:[], keywords:[], processes:[], enabled:true },
   { id:'media',   name:'🎬 流媒体',    target:'region:jp',  strict:false, presets:['media'],   domains:[], keywords:[], processes:[], enabled:true },
   { id:'social',  name:'💬 社交媒体',  target:'region:jp',  strict:false, presets:['social'],  domains:[], keywords:[], processes:[], enabled:true },
@@ -585,6 +612,9 @@ function cidrErr(x) {
 // 读设置和生成订阅时都过一遍：备份恢复、直接改 KV 都可能带进不合格的条目。
 // /32 就是单个地址，统一去掉，免得同一个 IP 两种写法各占一条
 const directCidrs = a => [...new Set((Array.isArray(a) ? a : []).map(x => String(x || '').trim().replace(/\/32$/, '')).filter(x => x && !cidrErr(x)))]
+// 内网地址一律直连：按 IP 打开路由器、NAS、同网段的机器时没有域名可匹配，会一路落到兜底送进代理。
+// 100.64/10 是运营商内网和 Tailscale 用的段。sing-box 那边由 ip_is_private 负责
+const PRIVATE_NETS = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16']
 // 写进规则时，单个地址补成 /32
 const cidrOf = x => x.includes('/') ? x : x + '/32'
 
@@ -595,6 +625,21 @@ function policyDomains(p, lib) {
   ;(p.presets || []).forEach(k => (lib[k]?.domains || []).forEach(push))
   ;(p.domains || []).forEach(push)
   return out
+}
+
+// 规则从上往下匹配、命中即停：域名自己或它的父域名已经在前面出现过，后面这条就永远轮不到。
+// 返回一个有状态的判断函数，按规则顺序逐个喂域名，轮得到才返回 true。
+// 留着轮不到的规则只会让人以为它在生效
+function suffixGate() {
+  const seen = new Set()
+  return d => {
+    for (let x = d, i = 0; i >= 0; x = x.slice(i + 1)) {
+      if (seen.has(x)) return false
+      i = x.indexOf('.')
+    }
+    seen.add(d)
+    return true
+  }
 }
 
 async function loadPolicies() {
@@ -2434,8 +2479,13 @@ async function apiRoute(req, url, event) {
     const cur = pfId ? profs.find(x => x.id === pfId) : null
     const live = [...new Set((await cachedNodes()).map(n => n.region))]
     const kvLib = await kvGet('lib', {})
+    const own = await loadOwn()
+    // 限量节点的名字：策略页据此说明「全部」实际指什么，并提醒补上下载类策略
+    const metered = Object.values(own).filter(n => n.metered).map(n => n.name)
     return json({
       ok: true,
+      metered,
+      dlPols: DEFAULT_POLICIES.filter(x => x.id === 'dlcn' || x.id === 'dl'),
       policies: cur ? profilePolicies(cur, globals) : globals,
       inherit: cur ? !Array.isArray(cur.policies) : true,
       profiles: profs.map(x => ({ id: x.id, name: x.name, own: Array.isArray(x.policies) })),
@@ -2446,8 +2496,8 @@ async function apiRoute(req, url, event) {
       custom: Object.keys(kvLib && typeof kvLib === 'object' ? kvLib : {}),
       refs: libRefs(globals, profs),
       targets: [
-        { v: 'all', label: '🚀 节点选择（全部）' },
-        ...Object.entries(await loadOwn()).map(([k, n]) => ({ v: 'own:' + k, label: n.name + '（自有）' })),
+        { v: 'all', label: metered.length ? `${OPEN}（除限量节点外）` : `${MAIN}（全部）` },
+        ...Object.entries(own).map(([k, n]) => ({ v: 'own:' + k, label: n.name + '（自有）' })),
         // 链式排在地区组前面：会用到它的多半是 AI 这类专门指定出口的策略
         ...(await loadChains()).filter(c => c.enabled !== false).map(c => ({ v: 'chain:' + c.id, label: c.name + '（链式）' })),
         ...REGIONS.filter(r => live.includes(r.key)).map(r => ({ v: 'region:' + r.key, label: `${r.flag} ${r.cn}（机场）` })),
@@ -2716,6 +2766,7 @@ async function apiRoute(req, url, event) {
           n.obfs = String(v.obfs || '').trim()
           n.opwd = String(v.opwd || '').trim()
         }
+        if (v.metered) n.metered = true
         clean[key] = n
       }
       // 自有节点可以一个都没有：只用机场的人本来就不需要它。
@@ -2896,12 +2947,37 @@ function ruleName(s) {
 // 规则里的关键词 / 进程名：同样不能有逗号这些，改写会改变匹配语义，只能丢掉
 const ruleVal = x => { const s = String(x || '').trim(); return s && !/[,\x00-\x1f\x7f\u0085\u2028\u2029]|:\s|:$|\s#/.test(s) ? s : '' }
 
+// ---------- 限量节点 ----------
+// 自建服务器多半有月流量上限，而「🚀 节点选择」默认就是第一个自有节点：没命中规则的流量、
+// 目标是「全部」的策略、各种下载，全会压到它身上，一个月的额度几天就没了。
+// 节点标成限量（metered）后，只有目标直接选了它的策略才用它，其余流量改走 OPEN 这一组。
+// 只靠补域名堵不住：下载站天天在变，漏一个就是几十 GB，所以要从兜底上改。
+const MAIN = '🚀 节点选择', AUTO = '♻️ 自动选择', OPEN = '🌊 不限量线路'
+// 机场在节点名里写明不让跑流量的，不进自动选择；地区组和手动选择里照常有
+const NO_BULK = /[勿禁](?:止)?(?:跑)?(?:大)?(?:流量|下载|测速)|别跑|不(?:要|能|可|许)(?:跑|下载)/
+// 没有限量节点，或者除了限量节点就没别的可用，返回 null，按原来的方式生成。
+// 从限量节点中转的链式节点一样消耗它的流量，也算限量
+function openLine(own, up, chains) {
+  const metered = new Set(Object.values(own || {}).filter(n => n.metered).map(n => n.name))
+  if (!metered.size) return null
+  for (const c of chains || []) if (c.via === MAIN || metered.has(c.via)) metered.add(c.name)
+  const all = [...Object.values(own).map(n => ({ name: n.name })), ...up, ...(chains || [])].filter(n => !metered.has(n.name))
+  if (!all.length) return null
+  // 自动选择优先只用机场节点：没标限量的自建服务器多半另有用途，延迟又低，
+  // 混进来会被选中，大流量全压到它身上。要用它可以在组里手动选
+  const auto = up.filter(n => !NO_BULK.test(n.raw || n.name))
+  const names = a => a.map(n => n.name)
+  return { metered, nodes: names(all), auto: names(auto.length ? auto : up.length ? up : all) }
+}
+// 「🚀 节点选择」放最后：默认轮不到它，但别的线路全挂时还能手动切过去
+const openMembers = (open, regionNames) => [AUTO, ...regionNames, ...open.nodes, 'DIRECT', MAIN]
+
 // 把策略的 target 解析成客户端里真实存在的组名 / 节点名。
-// 指向的地区若当前没有节点，退回 🚀 节点选择，避免产生悬空引用让客户端拒绝整份配置。
-function resolveTarget(t, liveKeys, own, chains) {
+// 指向的地区若当前没有节点，退回 any（默认 🚀 节点选择），避免产生悬空引用让客户端拒绝整份配置。
+function resolveTarget(t, liveKeys, own, chains, any = MAIN) {
   if (t === 'direct') return 'DIRECT'
   if (t === 'reject') return 'REJECT'
-  if (t === 'all') return '🚀 节点选择'
+  if (t === 'all') return any
   if (String(t).startsWith('chain:')) {
     const c = (chains || []).find(x => x.id === String(t).slice(6))
     return c ? c.name : '🚀 节点选择'      // 链被删了就回落，别留个悬空引用
@@ -2913,7 +2989,7 @@ function resolveTarget(t, liveKeys, own, chains) {
   if (String(t).startsWith('region:')) {
     const k = String(t).slice(7)
     const r = REGIONS.find(x => x.key === k)
-    return (r && liveKeys.includes(k)) ? `${r.flag} ${r.cn}` : '🚀 节点选择'
+    return (r && liveKeys.includes(k)) ? `${r.flag} ${r.cn}` : any
   }
   return '🚀 节点选择'
 }
@@ -2926,21 +3002,37 @@ function targetList(p) {
 }
 
 // 解析成客户端里真实存在的名字，去重后保持选择顺序
-function resolveTargets(p, liveKeys, own, chains) {
-  const out = []
-  for (const t of targetList(p)) {
-    const r = resolveTarget(t, liveKeys, own, chains)
-    if (r && !out.includes(r)) out.push(r)
+function resolveTargets(p, liveKeys, own, chains, open) {
+  const names = any => {
+    const out = []
+    for (const t of targetList(p)) {
+      const r = resolveTarget(t, liveKeys, own, chains, any)
+      if (r && !out.includes(r)) out.push(r)
+    }
+    return out.length ? out : [any]
   }
-  return out.length ? out : ['🚀 节点选择']
+  const out = names(open ? OPEN : MAIN)
+  // 「全部 + 限量节点」一起选的策略（多半是 OpenAI、Google 这类挑出口的）整条按原来的方式解析：
+  // 「全部」换成不限量线路的话，它的默认项会悄悄变成机场节点
+  return open && namesMetered(out, open) ? names(MAIN) : out
 }
+// 策略直接点了限量节点的名（或者点名的节点没了，回落到「🚀 节点选择」）
+const namesMetered = (targets, open) => targets.some(t => t === MAIN || open.metered.has(t))
 
 // 策略组内的候选项。strict 只放选定的目标：目标全挂就断，不静默回落到别的地区。
-function policyMembers(p, targets, allN, regionNames) {
+function policyMembers(p, targets, allN, regionNames, open) {
   const out = []
   const add = x => { if (x && !out.includes(x)) out.push(x) }
-  ;(Array.isArray(targets) ? targets : [targets]).forEach(add)
+  targets = Array.isArray(targets) ? targets : [targets]
+  targets.forEach(add)
   if (p.strict) return out
+  // 没点名限量节点的策略，候选里也不放它们和「🚀 节点选择」：客户端会记住每个组选过的那一项，
+  // 只换默认值、旧选项还在的话，更新订阅之后照样走老路
+  if (open && !namesMetered(targets, open)) {
+    add(OPEN); add('DIRECT')
+    regionNames.forEach(add); open.nodes.forEach(add)
+    return out
+  }
   add('🚀 节点选择'); add('DIRECT')
   regionNames.forEach(add); allN.forEach(add)
   return out
@@ -3000,6 +3092,8 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
   const ch = resolveChains(chains, pool || up, own, liveKeys)
   const allN = [...ownN, ...upN, ...ch.map(c => c.name)]
   const regionNames = liveR.map(r => `${r.flag} ${r.cn}`)
+  const open = openLine(own, up, ch), general = open ? OPEN : MAIN
+  const fresh = suffixGate()
   const act = (policies || []).filter(p => p.enabled !== false)
   // 策略组名就是规则目标，两处必须是同一个字符串；清洗后撞名的，后来者补序号
   const pName = new Map(), usedP = new Set()
@@ -3086,11 +3180,11 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
 
   // 策略组 —— 每条启用的策略一个 select 组
   const polGroups = act.map(p => {
-    const t = resolveTargets(p, liveKeys, own, ch)
+    const t = resolveTargets(p, liveKeys, own, ch, open)
     return [
       `  - name: ${Y(pName.get(p))}`,
       `    type: select`,
-      `    proxies: [${q(policyMembers(p, t, allN, regionNames))}]`
+      `    proxies: [${q(policyMembers(p, t, allN, regionNames, open))}]`
     ].join('\n')
   }).join('\n')
 
@@ -3103,10 +3197,19 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
     `    tolerance: 50`
   ].join('\n')).join('\n')
 
+  // 站点设置里的规则。强制代理必须排在所有直连规则之前，否则永远轮不到它；
+  // 先生成它们，后面策略里被盖住的同名域名才认得出来
+  const siteRules = [
+    ...FORCED.filter(fresh).map(d => `  - DOMAIN-SUFFIX,${d},${general}`),
+    ...(SELF ? [SELF] : []).concat(dl(SET.directDomains)).filter(fresh).map(d => `  - DOMAIN-SUFFIX,${d},DIRECT`),
+    ...directKws(SET.directKeywords).map(k => `  - DOMAIN-KEYWORD,${k},DIRECT`)
+  ]
+  const userIPs = directCidrs(SET.directIPs)
+
   // 策略规则 —— 数组顺序即匹配优先级，管理端拖拽排序改的就是它
   const polRules = act.map(p => {
     const rs = [], nm = pName.get(p)
-    policyDomains(p, lib).forEach(d => rs.push(`  - DOMAIN-SUFFIX,${d},${nm}`))
+    policyDomains(p, lib).filter(fresh).forEach(d => rs.push(`  - DOMAIN-SUFFIX,${d},${nm}`))
     ;(p.keywords || []).map(ruleVal).filter(Boolean).forEach(k => rs.push(`  - DOMAIN-KEYWORD,${k},${nm}`))
     ;(p.processes || []).map(ruleVal).filter(Boolean).forEach(x => rs.push(`  - PROCESS-NAME,${x},${nm}`))
     return rs.join('\n')
@@ -3114,7 +3217,7 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
 
   const tail = blacklist
     ? [`  - GEOSITE,cn,DIRECT`, `  - GEOIP,CN,DIRECT`, `  - MATCH,DIRECT`]
-    : [`  - GEOSITE,cn,DIRECT`, `  - GEOIP,CN,DIRECT`, `  - MATCH,🚀 节点选择`]
+    : [`  - GEOSITE,cn,DIRECT`, `  - GEOIP,CN,DIRECT`, `  - MATCH,${general}`]
 
   return [
     `# 订阅由 Cloudflare Worker 生成（${blacklist ? '黑名单模式' : '白名单模式'}）`,
@@ -3217,11 +3320,16 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
     `  - name: "🚀 节点选择"`,
     `    type: select`,
     `    proxies: [${q([...allN, ...regionNames, 'DIRECT'])}]`,
+    ...(open ? [
+      `  - name: ${Y(OPEN)}`,
+      `    type: select`,
+      `    proxies: [${q(openMembers(open, regionNames))}]`
+    ] : []),
     // 一个节点都没有时不能生成：空的 url-test 组会让 mihomo 报 use or proxies missing
     ...(allN.length ? [
       `  - name: "♻️ 自动选择"`,
       `    type: url-test`,
-      `    proxies: [${q(allN)}]`,
+      `    proxies: [${q(open ? open.auto : allN)}]`,
       `    url: http://www.gstatic.com/generate_204`,
       `    interval: 300`,
       `    tolerance: 50`
@@ -3234,13 +3342,9 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
     `  - IP-CIDR,::1/128,DIRECT,no-resolve`,
     // 节点服务器 IP 必须直连：程序若直接用 IP 连接（SSH、节点探测）匹配不到下面的域名规则，
     // 会被 MATCH 兜底送进代理绕一圈回来，既慢又可能触发 Reality 握手失败。网段同理
-    ...directCidrs(SET.directIPs).map(ip => `  - IP-CIDR,${cidrOf(ip)},DIRECT,no-resolve`),
-    // 强制代理必须排在所有直连规则之前，否则永远轮不到它。
-    // 同名的直连规则一并去掉：留着也永远匹配不到，只会让人以为它还在生效。
-    ...FORCED.map(d => `  - DOMAIN-SUFFIX,${d},🚀 节点选择`),
-    ...(SELF && !FORCED.includes(SELF) ? [`  - DOMAIN-SUFFIX,${SELF},DIRECT`] : []),
-    ...dl(SET.directDomains).filter(d => !FORCED.includes(d)).map(d => `  - DOMAIN-SUFFIX,${d},DIRECT`),
-    ...directKws(SET.directKeywords).map(k => `  - DOMAIN-KEYWORD,${k},DIRECT`),
+    ...userIPs.map(ip => `  - IP-CIDR,${cidrOf(ip)},DIRECT,no-resolve`),
+    ...PRIVATE_NETS.filter(ip => !userIPs.includes(ip)).map(ip => `  - IP-CIDR,${ip},DIRECT,no-resolve`),
+    ...siteRules,
     polRules,
     tail.join('\n')
   ].filter(x => x !== '').join('\n')
@@ -3305,7 +3409,7 @@ async function ruleSource(m, prof) {
   if (m.target === 'DIRECT' && m.type === 'DOMAIN-KEYWORD' && directKws(set.directKeywords).includes(v)) return { kind: 'directKw' }
   if (m.target === 'DIRECT' && v === set.domain) return { kind: 'self' }
   if (m.target === 'DIRECT' && (set.directDomains || []).includes(v)) return { kind: 'direct' }
-  if (m.target === '🚀 节点选择' && (set.proxyDomains || []).includes(v)) return { kind: 'proxy' }
+  if ((m.target === MAIN || m.target === OPEN) && (set.proxyDomains || []).includes(v)) return { kind: 'proxy' }
   const [pols, lib] = await Promise.all([loadPolicies(), loadLib()])
   const act = profilePolicies(prof, pols).filter(p => p.enabled !== false)
   const p = act.find(x => x.name === m.target || ruleName(x.name) === m.target)
@@ -3571,9 +3675,11 @@ function genSB(up, policies, lib, own, st, chains, pool) {
     o.detour = c.via === 'DIRECT' ? 'direct-out' : c.via === 'REJECT' ? 'block-out' : c.via
     chOut.push(o)
   }
-  const ch = chOut.map(o => ({ id: (chains || []).find(x => x.name === o.tag)?.id, name: o.tag }))
+  const ch = chOut.map(o => ({ id: (chains || []).find(x => x.name === o.tag)?.id, name: o.tag, via: o.detour }))
   const allN = [...ownN, ...upOut.map(o => o.tag), ...chOut.map(o => o.tag)]
   const regionNames = liveR.map(r => `${r.flag} ${r.cn}`)
+  const open = openLine(ownKept, up, ch), general = open ? OPEN : MAIN
+  const fresh = suffixGate()
   const act = (policies || []).filter(p => p.enabled !== false)
 
   // Clash 里的 DIRECT / REJECT 在 sing-box 中是具名 outbound
@@ -3595,20 +3701,24 @@ function genSB(up, policies, lib, own, st, chains, pool) {
   }))
   // 全局选择组
   outbounds.push({ type: 'selector', tag: '🚀 节点选择', outbounds: [...allN, ...regionNames, 'direct-out'] })
+  if (open) outbounds.push(
+    { type: 'urltest', tag: AUTO, outbounds: open.auto, url: 'http://www.gstatic.com/generate_204', interval: '5m' },
+    { type: 'selector', tag: OPEN, outbounds: openMembers(open, regionNames).map(mapTag) })
 
   // 策略组
   act.forEach(p => {
-    const t = resolveTargets(p, liveKeys, ownKept, ch)
+    const t = resolveTargets(p, liveKeys, ownKept, ch, open)
     outbounds.push({
       type: 'selector', tag: p.name,
-      outbounds: policyMembers(p, t, allN, regionNames).map(mapTag)
+      outbounds: policyMembers(p, t, allN, regionNames, open).map(mapTag)
     })
   })
 
   const dl = a => [...new Set((a || []).flatMap(splitDomains))]
   const SELF = cleanDomain(SET.domain)
-  const forced = dl(SET.proxyDomains)
-  const direct = [...(SELF ? [SELF] : []), ...dl(SET.directDomains)].filter(d => !forced.includes(d))
+  // 与 Clash 那边一致：被前面盖住的域名不写
+  const forced = dl(SET.proxyDomains).filter(fresh)
+  const direct = [...(SELF ? [SELF] : []), ...dl(SET.directDomains)].filter(fresh)
   const directKw = directKws(SET.directKeywords)
   const directIPs = directCidrs(SET.directIPs)
   const rules = [
@@ -3620,12 +3730,12 @@ function genSB(up, policies, lib, own, st, chains, pool) {
     { ip_is_private: true, outbound: 'direct-out' }
   ]
   // 与 Clash 那边一致：强制代理排在所有直连规则之前
-  if (forced.length) rules.push({ domain_suffix: forced, outbound: '🚀 节点选择' })
+  if (forced.length) rules.push({ domain_suffix: forced, outbound: general })
   if (direct.length) rules.push({ domain_suffix: direct, outbound: 'direct-out' })
   if (directKw.length) rules.push({ domain_keyword: directKw, outbound: 'direct-out' })
   if (directIPs.length) rules.push({ ip_cidr: directIPs.map(cidrOf), outbound: 'direct-out' })
   act.forEach(p => {
-    const doms = policyDomains(p, lib)
+    const doms = policyDomains(p, lib).filter(fresh)
     if (doms.length) rules.push({ domain_suffix: doms, outbound: p.name })
     const kw = (p.keywords || []).map(x => String(x).trim()).filter(Boolean)
     if (kw.length) rules.push({ domain_keyword: kw, outbound: p.name })
@@ -3678,7 +3788,7 @@ function genSB(up, policies, lib, own, st, chains, pool) {
     route: {
       rules,
       rule_set: [sbRuleSet('geosite-cn', 'sing-geosite'), sbRuleSet('geoip-cn', 'sing-geoip')],
-      final: '🚀 节点选择',
+      final: general,
       auto_detect_interface: true,
       // 节点服务器域名、直连目标的解析。1.14 起缺了它直接报错（以前靠 DNS 规则里的 outbound: any，1.14 已移除）
       default_domain_resolver: 'dns-resolver'
@@ -3883,6 +3993,8 @@ function genSR(blacklist, up, policies, lib, own, st, chains, pool) {
   const liveKeys = liveR.map(r => r.key)
   const regionNames = liveR.map(r => `${r.flag} ${r.cn}`)
   const allN = [...ownNames, ...upKept.map(n => n.name)]
+  const open = openLine(ownKept, upKept, null), general = open ? OPEN : MAIN
+  const fresh = suffixGate()
   const act = (policies || []).filter(p => p.enabled !== false)
 
   // Shadowrocket 的 dns-server 只认 IP / system。把 Clash 的 DoH URL 塞进去会让解析全挂，表现为「完全没网」。
@@ -3896,8 +4008,9 @@ function genSR(blacklist, up, policies, lib, own, st, chains, pool) {
   // 自有节点在前，DIRECT 保底，机场地区组放后面。
   const selectMembers = [...ownNames, 'DIRECT', ...regionNames, ...upKept.map(n => n.name)].filter((x, i, a) => x && a.indexOf(x) === i)
   groups.push(`🚀 节点选择 = select, ${selectMembers.join(', ')}`)
+  if (open) groups.push(`${OPEN} = select, ${openMembers(open, regionNames).join(', ')}`)
   if (allN.length) {
-    groups.push(`♻️ 自动选择 = url-test, ${allN.join(', ')}, url=http://www.gstatic.com/generate_204, interval=300, tolerance=50`)
+    groups.push(`♻️ 自动选择 = url-test, ${(open ? open.auto : allN).join(', ')}, url=http://www.gstatic.com/generate_204, interval=300, tolerance=50`)
   }
   for (const r of liveR) {
     const ns = upKept.filter(n => n.region === r.key).map(n => n.name)
@@ -3905,32 +4018,32 @@ function genSR(blacklist, up, policies, lib, own, st, chains, pool) {
     groups.push(`${r.flag} ${r.cn} = url-test, ${ns.join(', ')}, url=http://www.gstatic.com/generate_204, interval=300, tolerance=50`)
   }
   for (const p of act) {
-    const t = resolveTargets(p, liveKeys, ownKept, null).map(srName)
+    const t = resolveTargets(p, liveKeys, ownKept, null, open).map(srName)
     // 不要用 policyMembers：Clash 非严格组会塞进每一个节点，SR 组保持小。
     const mem = []
     const add = x => { if (x && !mem.includes(x)) mem.push(x) }
     t.forEach(add)
-    if (!p.strict) { add('🚀 节点选择'); add('DIRECT') }
+    if (!p.strict) { add(open && !namesMetered(t, open) ? OPEN : MAIN); add('DIRECT') }
     groups.push(`${srName(p.name)} = select, ${mem.join(', ')}`)
   }
 
   const rules = []
   rules.push('IP-CIDR,127.0.0.1/32,DIRECT,no-resolve')
   rules.push('IP-CIDR,::1/128,DIRECT,no-resolve')
-  for (const ip of directCidrs(SET.directIPs)) rules.push(`IP-CIDR,${cidrOf(ip)},DIRECT,no-resolve`)
-  for (const d of FORCED) rules.push(`DOMAIN-SUFFIX,${d},🚀 节点选择`)
-  if (SET.domain && !FORCED.includes(SET.domain)) rules.push(`DOMAIN-SUFFIX,${SET.domain},DIRECT`)
-  for (const d of (SET.directDomains || []).filter(d => !FORCED.includes(d))) rules.push(`DOMAIN-SUFFIX,${d},DIRECT`)
+  const userIPs = directCidrs(SET.directIPs)
+  for (const ip of [...userIPs, ...PRIVATE_NETS.filter(x => !userIPs.includes(x))]) rules.push(`IP-CIDR,${cidrOf(ip)},DIRECT,no-resolve`)
+  for (const d of FORCED.filter(fresh)) rules.push(`DOMAIN-SUFFIX,${d},${general}`)
+  for (const d of [...(SET.domain ? [SET.domain] : []), ...(SET.directDomains || [])].filter(fresh)) rules.push(`DOMAIN-SUFFIX,${d},DIRECT`)
   for (const k of directKws(SET.directKeywords)) rules.push(`DOMAIN-KEYWORD,${k},DIRECT`)
   for (const p of act) {
     const name = srName(p.name)
-    policyDomains(p, lib).forEach(d => rules.push(`DOMAIN-SUFFIX,${d},${name}`))
+    policyDomains(p, lib).filter(fresh).forEach(d => rules.push(`DOMAIN-SUFFIX,${d},${name}`))
     // 规则按逗号切字段，带逗号的关键词会让整条规则错位
     ;(p.keywords || []).map(ruleVal).filter(Boolean).forEach(k => rules.push(`DOMAIN-KEYWORD,${k},${name}`))
     // iOS 没有进程名匹配，不写 PROCESS-NAME
   }
   rules.push('GEOIP,CN,DIRECT')
-  rules.push(blacklist ? 'FINAL,DIRECT' : 'FINAL,🚀 节点选择')
+  rules.push(blacklist ? 'FINAL,DIRECT' : `FINAL,${general}`)
 
   return [
     `# 订阅由 Cloudflare Worker 生成（${blacklist ? '黑名单模式' : '白名单模式'}）`,
@@ -5449,14 +5562,18 @@ function ownCardInner(){
   h += '<div class="uplist own">'
   h += Object.entries(ow).map(([k,n]) => \`<div class="up own">
       <span class="dot"></span>
-      <span class="nm">\${esc(n.name)}</span>
+      <span class="nm">\${esc(n.name)}\${n.metered ? '<span class="tag warn" data-tip="只有目标直接选了它的策略会用它">限量</span>' : ''}</span>
       <span class="tgt">\${protoName(n)}</span>
       <span class="u">\${esc(n.s)}:\${esc(String(n.p))}\${n.ports ? ' · 跳跃 ' + esc(n.ports) : ''}</span>
       <button class="ib" data-tip="复制分享链接" aria-label="复制分享链接" onclick="copyOwnLink(\${jsq(k)},this)">\${icon('link')}</button>
       <button class="ib" data-tip="编辑" aria-label="编辑" onclick="editOwn(\${jsq(k)})">\${icon('edit')}</button>
       <button class="ib dl" data-tip="删除" aria-label="删除" onclick="delOwn(\${jsq(k)})">\${icon('trash')}</button>
     </div>\`).join('') || blankHTML('server', '还没有自有节点', '有自建的 VLESS Reality / Hysteria2 节点就加进来，没有可以跳过。')
-  return h + '</div>'
+  h += '</div>'
+  const ns = Object.values(ow)
+  if (ns.length && ns.every(n => n.metered) && ST && !(ST.regions || []).some(r => r.nodes.some(n => !n.off)))
+    h += \`<div class="alert">\${icon('warn','s')}<span>自有节点全是限量的，又没有机场节点可以分担，限量暂时不生效：所有流量仍走自有节点。</span></div>\`
+  return h
 }
 
 // 链式代理：先连中转、再从中转连落地，出口 IP 是落地的。
@@ -5705,6 +5822,42 @@ function polCount(p){
   ;(p.domains||[]).forEach(d => s.add(d))
   return s.size
 }
+// 规则命中即停：域名（或它的父域名）已被更靠前的另一条策略收走，这条策略里写了也轮不到。
+// 返回 { 策略下标: { n: 条数, by: 被谁截走, ex: 举例 } }
+function polShadow(ps){
+  const seen = new Map(), out = {}
+  ps.forEach((p, i) => {
+    if (p.enabled === false) return
+    const ds = new Set()
+    ;(p.presets||[]).forEach(k => ((POL.lib[k]||{}).domains||[]).forEach(d => ds.add(String(d).toLowerCase())))
+    ;(p.domains||[]).forEach(d => ds.add(String(d).toLowerCase()))
+    for (const d of ds) {
+      for (let x = d, j = 0; j >= 0; x = x.slice(j + 1)) {
+        const at = seen.get(x)
+        if (at !== undefined) {
+          const o = out[i] || (out[i] = { n: 0, by: new Set(), ex: [] })
+          o.n++; o.by.add(ps[at].name); if (o.ex.length < 3) o.ex.push(d)
+          break
+        }
+        j = x.indexOf('.')
+      }
+    }
+    for (const d of ds) if (!seen.has(d)) seen.set(d, i)
+  })
+  return out
+}
+const dlMissing = () => (POL.dlPols || []).filter(x => !(POL.policies || []).some(p => p.enabled !== false && (p.presets || []).some(k => x.presets.includes(k))))
+window.addDlPol = async () => {
+  const names = new Set(POL.policies.map(p => p.name)), ids = new Set(POL.policies.map(p => p.id))
+  const add = dlMissing().map(x => {
+    const y = JSON.parse(JSON.stringify(x))
+    for (let k = 2; names.has(y.name); k++) y.name = x.name + ' ' + k
+    for (let k = 2; ids.has(y.id); k++) y.id = x.id + '-' + k
+    return y
+  })
+  POL.policies.unshift(...add)
+  await savePol('已加到最前面')
+}
 function viewPol(){
   if (!POL || !POL.ok) return errHTML(POL)
   const ps = POL.policies || []
@@ -5716,6 +5869,9 @@ function viewPol(){
   const broken = ps.filter(p => p.enabled !== false && polTargets(p).some(t => !known.has(t)))
   const cur = pfs.find(x => x.id === PF)
   const inherit = POL.inherit !== false
+  const shadow = polShadow(ps)
+  const limited = POL.metered || []
+  const noDl = limited.length ? dlMissing() : []
   const scopeOpts = [{v:'',label:'全局默认（新订阅的模板）'}, ...pfs.map(x => ({v:x.id, label:x.name + (x.own ? '（专属）' : '（继承）')}))]
 
   let h = \`<div class="card anim" style="animation-delay:.02s">
@@ -5738,6 +5894,10 @@ function viewPol(){
     \${broken.length ? \`<div class="alert" style="margin:-4px 0 13px">\${icon('warn','s')}
       <span>\${broken.map(p => esc(p.name)).join('、')} 指向的节点已不存在，当前被降级为「🚀 节点选择」——
       出口可能不是你预期的地区。请编辑这些策略重新指定目标。</span></div>\` : ''}
+    \${limited.length ? \`<div class="alert info" style="margin:-4px 0 13px">\${icon('info','s')}
+      <span>限量节点 <b>\${limited.map(esc).join('、')}</b> 只服务目标里直接选了它的策略。目标是「不限量线路」、机场地区的策略，以及没命中规则的流量都不会用它。\${
+        noDl.length ? '下载类域名还没有单独的策略：<b>dl.google.com</b>、<b>huggingface.co</b> 这些会跟着更宽的 Google、AI 规则走。' : ''}\${
+        noDl.length && (!PF || !inherit) ? ' <button class="xs" style="margin-left:4px" onclick="addDlPol()">加上下载策略</button>' : ''}</span></div>\` : ''}
     <div id="pollist">\`
   h += ps.map((p, i) => \`<div class="pol \${p.enabled===false?'off':''}" draggable="true" data-i="\${i}">
       <span class="grip">\${icon('grip','s')}</span>
@@ -5747,6 +5907,7 @@ function viewPol(){
       <span class="tgts">\${polTargets(p).map(t => \`<span class="tgt \${p.strict?'strict':''} \${known.has(t)?'':'gone'}" \${
         known.has(t) ? (p.strict?'data-tip="严格模式：目标不可用即失败，不回落"':'')
                      : 'data-tip="目标已不存在，实际走节点选择"'}>\${esc(tgtLabel(t))}</span>\`).join('')}</span>
+      \${shadow[i] ? \`<span class="tag warn" style="margin-left:0" data-tip="\${esc(shadow[i].ex.join('、') + (shadow[i].n > 3 ? ' 等' : '') + ' 已被前面的「' + [...shadow[i].by].join('、') + '」截走')}">\${shadow[i].n} 条轮不到</span>\` : ''}
       <span class="meta">\${(p.presets||[]).length ? (p.presets||[]).map(k => esc((POL.lib[k]||{}).name || k)).join(' · ') + ' · ' : ''}\${polCount(p)} 条域名\${(p.keywords||[]).length?' · '+p.keywords.length+' 关键词':''}\${(p.processes||[]).length?' · '+p.processes.length+' 进程':''}</span>
       <button class="sw" data-on="\${p.enabled===false?0:1}" data-tip="\${p.enabled===false?'启用':'停用'}" role="switch" aria-checked="\${p.enabled!==false}" aria-label="启用这条策略" onclick="togglePol(\${i})"><i></i></button>
       <button class="ib" data-tip="编辑" aria-label="编辑" onclick="editPol(\${i})">\${icon('edit')}</button>
@@ -6469,6 +6630,8 @@ function matchHTML(r){
   if (src.kind === 'directKw') notes.push('来自「设置 → 站点 → 直连关键词」：域名里包含这个词就直连，排在所有分流策略之前。')
   if (src.kind === 'directIP') notes.push('来自「设置 → 站点 → 直连 IP」。')
   if (src.kind === 'proxy') notes.push('来自「设置 → 站点 → 强制代理」，它排在所有直连规则之前。')
+  if (r.type === 'IP-CIDR' && src.kind === 'builtin') notes.push('内置规则：本机和内网地址一律直连。')
+  if (tg === '🌊 不限量线路') notes.push('有限量节点时，没点名它们的流量都走这一组，不消耗限量节点的流量。')
   if (src.kind === 'self') notes.push('这是本站域名：永远直连，访问管理端不绕代理。')
   const pre = (r.unsure || []).filter(u => u.index < r.index)
   const proc = pre.filter(u => u.type === 'PROCESS-NAME')
@@ -6622,12 +6785,15 @@ window.editOwn = async (key) => {
         <div class="row"><input id="oobfs" class="mono" value="\${esc(n.obfs||'salamander')}" placeholder="salamander" style="max-width:150px">
           <input id="oopwd" class="mono" value="\${esc(n.opwd||'')}" placeholder="obfs 密码" autocomplete="off"></div></div>
     </div>
+    <div class="fg"><label class="lb">限量节点</label>
+      <div class="row"><button type="button" class="sw" id="om" data-on="\${n.metered?1:0}" role="switch" aria-checked="\${!!n.metered}" aria-label="限量节点"><i></i></button>
+        <span class="hint" style="margin:0">服务器每月流量有上限就打开。只有目标直接选了它的策略会用它，下载、没命中规则的流量和其余策略自动走别的线路。</span></div></div>
     \${isNew ? '' : \`<div class="fg"><label class="lb">节点标识<span class="opt">自动生成，不可改</span></label>
       <input class="mono" value="\${esc(key || '')}" disabled>
       <div class="hint">分流策略在内部通过它指向这个节点，所以建好之后不能再变。</div></div>\`}\`
 
   const box = await modal({ title: isNew ? '添加自有节点' : '编辑自有节点', html, ok:'保存', wide:true, onMount: b => {
-    bindSelect(b)
+    bindSelect(b); bindSwitch(b)
     const sync = () => {
       const t = b.querySelector('#ot').dataset.v
       const ws = b.querySelector('#onet').dataset.v === 'ws'
@@ -6717,6 +6883,7 @@ window.editOwn = async (key) => {
     } else {
       np.ports = val('oports'); np.obfs = val('oobfs'); np.opwd = val('oopwd')
     }
+    if (b.querySelector('#om').dataset.on === '1') np.metered = true
     // 保存前重新拉一次自有节点，避免页面 OWN 过期/未加载时
     // 用空对象合并，把其它节点「覆盖删掉」触发误报悬空引用。
     const fresh = await api('/api/own')

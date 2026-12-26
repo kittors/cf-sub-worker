@@ -14,7 +14,7 @@ global.CONF = {
   delete: async k => { delete KV[k] },
 }
 eval(fs.readFileSync(require('path').join(__dirname,'..','worker.js'), 'utf8') +
-  '\n;global.__t={genClash,genSB,genShare,parseProxyLine,REGIONS,JUNK,unquote,applyNaming,DEFAULT_POLICIES,PRESETS,policyDomains,resolveTarget,policyMembers,resolveTargets,targetList,DEFAULT_NODES,shareLink,adminHTML,aiPrimary,applyProfile,DEFAULT_PROFILES,profilePolicies,DEFAULT_SETTINGS,parseUserinfo,parseNotes,mergeMeta,JUNK,toBytes,splitFeed,looksBase64,b64decode,scrub,flagRegion,parseShareLine,parseBlockNode,parsePasted,feedParse,triesMsg,feedFormat,nestFlow,parseFlow,toSB,regionOf,apiRoute,hmac,sessionSecret,sha256,makeCookie,DEFAULT_NODES,resolveChains,chainLandingWarn,resolveTarget,contentDisposition,DEFAULT_DNS,DNS_GROUPS,shareToOwn,genSR,detectFmt,hashPassword,verifyPassword,safeEq,usageOf,renderSub,matchRules,groupMembers,matchHost,inCidr4,libRefs,handle,adminRoute,BACKUP_KEYS,recordHit,strictLost,sessCookie,ipBucket,loginGate,ruleSource,flowVal,cleanDomain,splitDomains,ruleName,sbPorts,ssPlugin,ownToSB,sbDnsServer,sbTransport,kvOut,parseSSBody,collectFlow,realityOk,cidrErr,directCidrs,cidrOf,CIDR_MIN}')
+  '\n;global.__t={genClash,genSB,genShare,parseProxyLine,REGIONS,JUNK,unquote,applyNaming,DEFAULT_POLICIES,PRESETS,policyDomains,resolveTarget,policyMembers,resolveTargets,targetList,DEFAULT_NODES,shareLink,adminHTML,aiPrimary,applyProfile,DEFAULT_PROFILES,profilePolicies,DEFAULT_SETTINGS,parseUserinfo,parseNotes,mergeMeta,JUNK,toBytes,splitFeed,looksBase64,b64decode,scrub,flagRegion,parseShareLine,parseBlockNode,parsePasted,feedParse,triesMsg,feedFormat,nestFlow,parseFlow,toSB,regionOf,apiRoute,hmac,sessionSecret,sha256,makeCookie,DEFAULT_NODES,resolveChains,chainLandingWarn,resolveTarget,contentDisposition,DEFAULT_DNS,DNS_GROUPS,shareToOwn,genSR,detectFmt,hashPassword,verifyPassword,safeEq,usageOf,renderSub,matchRules,groupMembers,matchHost,inCidr4,libRefs,handle,adminRoute,BACKUP_KEYS,recordHit,strictLost,sessCookie,ipBucket,loginGate,ruleSource,flowVal,cleanDomain,splitDomains,ruleName,sbPorts,ssPlugin,ownToSB,sbDnsServer,sbTransport,kvOut,parseSSBody,collectFlow,realityOk,cidrErr,directCidrs,cidrOf,CIDR_MIN,PRIVATE_NETS,openLine,openMembers,suffixGate}')
 const T = global.__t
 
 let pass = 0, fail = 0
@@ -566,7 +566,7 @@ sec('18. 源码不含站点信息（开源前置检查）')
 
   // 具体值一旦写进代码，仓库公开就等于泄露。
   // 白名单：保留网段、公共 DNS、文档示例段，以及各段字符全同的明显占位符。
-  const SAFE_IP = /^(0\.|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|198\.1[89]\.|203\.0\.113\.|198\.51\.100\.|192\.0\.2\.|1\.1\.1\.1|8\.8\.8\.8|223\.5\.5\.5|119\.29\.29\.29|240\.0\.0\.0)/
+  const SAFE_IP = /^(0\.|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|198\.1[89]\.|203\.0\.113\.|198\.51\.100\.|192\.0\.2\.|1\.1\.1\.1|8\.8\.8\.8|223\.5\.5\.5|119\.29\.29\.29|240\.0\.0\.0|100\.64\.0\.|169\.254\.)/
   const placeholderUUID = u => u.split('-').every(seg => /^(.)\1*$/.test(seg))
 
   const hex32 = (all.match(/\b[0-9a-f]{32}\b/g) || [])
@@ -1721,7 +1721,8 @@ sec('42. 强制代理域名')
   const di = at('- DOMAIN-SUFFIX,example.com,DIRECT')
   const d2 = at('- DOMAIN-SUFFIX,a.example.com,DIRECT')
   ok(pi > 0, '生成了强制代理规则')
-  ok(pi < di && pi < d2, `强制代理排在所有直连规则之前（${pi} < ${di}, ${d2}）`)
+  ok(pi < di, `强制代理排在所有直连规则之前（${pi} < ${di}）`)
+  ok(d2 < 0, '已被 example.com 盖住的 a.example.com 不再重复写')
   const firstPol = L.findIndex(l => /DOMAIN-SUFFIX,youtube\.com/.test(l))
   ok(pi < firstPol, '也排在策略规则之前')
 
@@ -3455,7 +3456,7 @@ sec('86. 站点设置的直连 IP 支持网段')
   // 一条解析不了的 IP-CIDR 会让 mihomo 拒掉整份配置。Shadowrocket 以前完全不筛，原样往外写
   const dirty = { ...st, directIPs: ['198.51.100.0/24', '203.0.113.999', '10.64.1.0/10', '0.0.0.0/0', '203.0.113.10/32', '203.0.113.10', null, '', 'x'] }
   const want = 'IP-CIDR,198.51.100.0/24,DIRECT,no-resolve|IP-CIDR,203.0.113.10/32,DIRECT,no-resolve'
-  const own = l => /^IP-CIDR,/.test(l) && !/^IP-CIDR,(127\.0\.0\.1|::1)\//.test(l)
+  const own = l => /^IP-CIDR,/.test(l) && !/^IP-CIDR,(127\.0\.0\.1|::1)\//.test(l) && !T.PRIVATE_NETS.some(n => l.startsWith('IP-CIDR,' + n + ','))
   const cRules = T.genClash(false, up, P, LIB, OWN, dirty).split('\n').map(l => l.trim().replace(/^- /, '')).filter(own)
   ok(cRules.join('|') === want, 'Clash：脏数据被筛掉、/32 去重：' + cRules.join('|'))
   const sRules = T.genSR(false, up, P, LIB, OWN, dirty).split('\n').filter(own)
@@ -3477,6 +3478,109 @@ sec('86. 站点设置的直连 IP 支持网段')
   const ui = T.adminHTML(true, true)
   ok(/每行一个，可填网段/.test(ui) && ui.includes('前缀至少要 /' + T.CIDR_MIN), '设置弹窗写明能填网段和前缀下限，与服务端是同一个常量')
   ok(/\/IP\/\.test\(r\.msg/.test(ui), '服务端拒收时错误显示在 IP 输入框旁')
+  restore()
+}
+
+sec('87. 限量节点：没点名它的流量一律不走它')
+{
+  const O = { us: { ...OWN.usV2, name: '限量-美国', metered: true }, hk: { ...OWN.usH, name: '自建-香港' } }
+  const pol = (id, target, strict, presets, domains = []) => ({ id, name: id, target, strict, presets, domains, keywords: [], processes: [], enabled: true })
+  const PP = [pol('下载', 'all', false, ['download']), pol('AI', 'own:us', true, ['ai']), pol('币', 'own:us', false, ['crypto']), pol('混选严格', ['all', 'own:us', 'own:hk'], true, ['openai']), pol('混选', ['all', 'own:us'], false, ['google']), pol('全部加地区', ['all', 'region:jp'], false, ['youtube']),
+    pol('社交', 'region:jp', false, ['social']), pol('没这个地区', 'region:zz', false, [], ['zz.example']), pol('苹果', 'direct', false, ['apple']), pol('其它', 'all', false, ['misc'])]
+  const st = { ...T.DEFAULT_SETTINGS, proxyDomains: ['relay.example.org'] }
+  const M = '🚀 节点选择', A = '♻️ 自动选择', W = '🌊 不限量线路', X = '限量-美国'
+  const ups = up.map((n, i) => i === 0 ? { ...n, raw: '香港原生IP-1|勿跑大流量' } : n)
+
+  const c = yaml.load(T.genClash(false, ups, PP, LIB, O, st)), g = Object.fromEntries(c['proxy-groups'].map(x => [x.name, x.proxies]))
+  const rule = v => c.rules.find(r => r.split(',')[1] === v)
+  ok(c.rules[c.rules.length - 1] === 'MATCH,' + W, '兜底不再是「🚀 节点选择」：' + c.rules[c.rules.length - 1])
+  ok(rule('relay.example.org') === 'DOMAIN-SUFFIX,relay.example.org,' + W, '强制代理的域名也走不限量线路')
+  ok(g[W][0] === A && !g[W].includes(X) && g[W][g[W].length - 1] === M, '不限量线路：默认自动选择，没有限量节点，「🚀 节点选择」排最后备用')
+  ok(!g[A].includes(X) && g[A].join() === ups.filter(n => !/勿跑/.test(n.raw)).map(n => n.name).join() && g[A].length < ups.length, '自动选择：不含限量节点，也不含注明勿跑大流量的机场节点')
+  ok(!g[A].includes('自建-香港') && g[W].includes('自建-香港'), '没标限量的自有节点不参与自动选择，但可以手动选')
+  ok(yaml.load(T.genClash(false, [], PP, LIB, O, st))['proxy-groups'].find(x => x.name === A).proxies.join() === '自建-香港', '没有机场节点时，自动选择退到其它自有节点')
+  ok(g[W].includes(ups[0].name), '注明勿跑大流量的节点仍可手动选')
+  for (const k of ['下载', '社交', '没这个地区', '苹果', '其它']) ok(!g[k].includes(X) && !g[k].includes(M), `「${k}」的候选里没有限量节点，客户端记住的旧选择会失效`)
+  ok(g['下载'][0] === W && g['没这个地区'][0] === W && /日本/.test(g['社交'][0]) && g['苹果'][0] === 'DIRECT', '默认项：全部与失效地区走不限量线路，地区和直连不变')
+  ok(String(g['AI']) === X, '严格策略照旧只有它点名的限量节点')
+  ok(g['币'][0] === X && g['币'].includes(M), '非严格但点了名的策略，候选与以前一样')
+  ok(g['混选严格'].join() === [M, X, '自建-香港'].join() && g['混选'][0] === M && g['混选'][1] === X && !g['混选'].includes(W), '「全部」和限量节点一起选：默认项仍是「🚀 节点选择」，出口不会悄悄变成机场')
+  ok(g['全部加地区'][0] === W && /日本/.test(g['全部加地区'][1]) && !g['全部加地区'].includes(M), '「全部」和地区一起选：走不限量线路')
+  ok(g[M][0] === X, '「🚀 节点选择」本身不变')
+  ok(yaml.load(T.genClash(true, ups, PP, LIB, O, st)).rules.slice(-1)[0] === 'MATCH,DIRECT', '黑名单模式照旧兜底直连')
+
+  const b = JSON.parse(T.genSB(ups, PP, LIB, O, st)), t = Object.fromEntries(b.outbounds.map(o => [o.tag, o]))
+  ok(b.route.final === W && t[W].outbounds[0] === A && !t[A].outbounds.includes(X), 'sing-box：final 与自动选择同样避开限量节点')
+  ok(!t['其它'].outbounds.includes(X) && !t['其它'].outbounds.includes(M) && String(t['AI'].outbounds) === X && t['混选严格'].outbounds[0] === M && t['混选'].outbounds[0] === M, 'sing-box：策略组同样')
+  const tags = new Set(b.outbounds.map(o => o.tag))
+  ok(b.outbounds.every(o => (o.outbounds || []).every(x => tags.has(x))) && b.route.rules.every(r => !r.outbound || tags.has(r.outbound)), 'sing-box：没有悬空引用')
+
+  const sr = T.genSR(false, ups, PP, LIB, O, st).split('\n'), sg = k => (sr.find(l => l.startsWith(k + ' = ')) || '').split(' = ')[1] || ''
+  ok(sr[sr.length - 1] === 'FINAL,' + W && sg(W).startsWith('select, ' + A) && !sg(A).includes(X), 'Shadowrocket：FINAL 与自动选择同样避开限量节点')
+  ok(sg('其它').startsWith('select, ' + W) && !sg('其它').includes(M) && sg('AI') === 'select, ' + X && sg('币').includes(M) && sg('混选严格').startsWith('select, ' + M) && sg('混选').startsWith('select, ' + M), 'Shadowrocket：策略组同样')
+
+  // 没有限量节点，或者没有别的线路可走，都和以前一字不差
+  const plain = { us: { ...O.us, metered: undefined }, hk: O.hk }
+  ok(!T.genClash(false, ups, PP, LIB, plain, st).includes(W) && !T.genSB(ups, PP, LIB, plain, st).includes(W) && !T.genSR(false, ups, PP, LIB, plain, st).includes(W), '没有限量节点时不出现这一组')
+  ok(T.genClash(false, [], PP, LIB, { us: O.us }, st) === T.genClash(false, [], PP, LIB, { us: plain.us }, st), '只剩限量节点可用时按原方式生成，不会断网')
+
+  // 从限量节点中转，一样吃它的流量
+  const land = { ...up[1], key: 'k::land' }
+  const viaX = T.openLine(O, up, [{ name: '链-限量', via: X }, { name: '链-香港', via: '自建-香港' }, { name: '链-默认', via: M }])
+  ok(!viaX.nodes.includes('链-限量') && !viaX.nodes.includes('链-默认') && viaX.nodes.includes('链-香港'), '经限量节点中转的链式节点也算限量')
+  const cc = yaml.load(T.genClash(false, up, [pol('走链', 'chain:c1', false, ['ai'])], LIB, O, st, [{ id: 'c1', name: '链-限量', via: 'own:us', out: 'k::land', enabled: true }], [land]))
+  ok(cc['proxy-groups'].find(x => x.name === '走链').proxies[0] === '链-限量', '点名链式节点的策略照旧')
+}
+
+sec('88. 被前面盖住的规则不再输出')
+{
+  const pol = (name, domains) => ({ id: name, name, target: 'all', strict: false, presets: [], domains, keywords: [], processes: [], enabled: true })
+  const st = { ...T.DEFAULT_SETTINGS, domain: 'sub.example.com', directDomains: ['nas.example.com'], proxyDomains: ['relay.example.com'] }
+  const PP = [pol('甲', ['a.b.example.net', 'b.example.net', 'x.relay.example.com']), pol('乙', ['c.b.example.net', 'b.example.net', 'example.net', 'notb.example.net', 'sub.example.com', 'own.example.org'])]
+  const want = ['relay.example.com,🚀 节点选择', 'sub.example.com,DIRECT', 'nas.example.com,DIRECT', 'a.b.example.net,甲', 'b.example.net,甲', 'example.net,乙', 'own.example.org,乙']
+  const got = T.genClash(false, up, PP, LIB, OWN, st).split('\n').filter(l => /DOMAIN-SUFFIX/.test(l)).map(l => l.split('DOMAIN-SUFFIX,')[1])
+  ok(got.join('|') === want.join('|'), 'Clash：只留轮得到的规则，先后次序不变：' + got.join('|'))
+  const gs = T.genSR(false, up, PP, LIB, OWN, st).split('\n').filter(l => /^DOMAIN-SUFFIX/.test(l)).map(l => l.slice(14))
+  ok(gs.join('|') === want.join('|'), 'Shadowrocket：同样')
+  const sb = JSON.parse(T.genSB(up, PP, LIB, OWN, st)).route.rules.filter(r => r.domain_suffix).flatMap(r => r.domain_suffix)
+  ok(sb.join('|') === want.map(x => x.split(',')[0]).join('|'), 'sing-box：同样')
+
+  // 去重前后对任意域名的命中结果必须一致：拿没去重的全量规则逐条比
+  const full = T.DEFAULT_POLICIES.flatMap(p => T.policyDomains(p, LIB).map(d => [d, p.name]))
+  const y = T.genClash(false, up, T.DEFAULT_POLICIES, LIB, OWN, { ...T.DEFAULT_SETTINGS })
+  const bad = [...new Set(full.map(x => x[0]))].flatMap(d => [d, 'zz.' + d]).filter(h => {
+    const f = full.find(([d]) => h === d || h.endsWith('.' + d))
+    const m = T.matchRules(y, h)
+    return m.type !== 'DOMAIN-KEYWORD' && m.target !== f[1]
+  })
+  ok(!bad.length, '内置域名逐个比对，去重前后命中同一条策略' + (bad.length ? '：' + bad.slice(0, 3) : ''))
+}
+
+sec('89. 下载与国内服务的默认归属')
+{
+  const y = T.genClash(false, up, T.DEFAULT_POLICIES, LIB, OWN, { ...T.DEFAULT_SETTINGS })
+  const to = h => T.matchRules(y, h).target
+  ok(to('dl.google.com') === '📦 直连下载' && to('r1---sn-abc.gvt1.com') === '📦 直连下载', 'Chrome 安装包不跟着 Google 的出口走')
+  ok(to('us.aws.cdn.hf.co') === '⬇️ 大文件下载' && to('huggingface.co') === '⬇️ 大文件下载', '模型下载不跟着 AI 的出口走')
+  ok(to('release-assets.githubusercontent.com') === '⬇️ 大文件下载' && to('raw.githubusercontent.com') === '⚙️ 开发者', 'GitHub 附件算下载，网页和源码仍归开发者')
+  ok(['storage.googleapis.com', 'play.googleapis.com', 'cloudcode-pa.googleapis.com', 'accounts.google.com'].every(h => to(h) === '🔍 Google'), 'Google 账号与 Gemini 的域名仍在同一个出口')
+  ok(['deepseek.com', 'moonshot.cn', 'bigmodel.cn'].every(d => !LIB.ai.domains.includes(d)), '国内能直连的 AI 不再绕境外')
+  ok(['172.20.0.5', '100.64.0.9', '169.254.1.1', '10.1.1.1', '192.168.1.1'].every(ip => T.matchRules(y, ip).target === 'DIRECT') && T.matchRules(y, '203.0.113.9').type === 'MATCH', '内网地址直连，公网地址不受影响')
+}
+
+sec('90. 限量标记的保存')
+{
+  const restore = keep70(['policies', 'nodes'])
+  KV['policies'] = JSON.stringify([{ id: 'a', name: 'AI', target: 'own:us', strict: true, presets: ['ai'], domains: [], keywords: [], processes: [], enabled: true }])
+  const n = { name: '美国', type: 'anytls', s: '203.0.113.10', p: 443, u: 'pw', sni: '', metered: true }
+  let r = await call70('/api/own', { own: { us: n } })
+  ok(r.body.ok && r.body.own.us.metered === true, '保存后保留限量标记')
+  r = await call70('/api/policies')
+  ok(String(r.body.metered) === '美国' && /不限量线路/.test(r.body.targets[0].label) && r.body.dlPols.length === 2, '策略页拿得到限量节点与下载策略模板')
+  r = await call70('/api/own', { own: { us: { ...n, metered: false } } })
+  ok(r.body.ok && !('metered' in r.body.own.us), '关掉后不留痕迹')
+  r = await call70('/api/policies')
+  ok(!r.body.metered.length && /全部/.test(r.body.targets[0].label), '没有限量节点时目标名称照旧')
   restore()
 }
 
