@@ -14,7 +14,7 @@ global.CONF = {
   delete: async k => { delete KV[k] },
 }
 eval(fs.readFileSync(require('path').join(__dirname,'..','worker.js'), 'utf8') +
-  '\n;global.__t={genClash,genSB,genShare,parseProxyLine,REGIONS,JUNK,unquote,applyNaming,DEFAULT_POLICIES,PRESETS,policyDomains,resolveTarget,policyMembers,resolveTargets,targetList,DEFAULT_NODES,shareLink,adminHTML,aiPrimary,applyProfile,DEFAULT_PROFILES,profilePolicies,DEFAULT_SETTINGS,parseUserinfo,parseNotes,mergeMeta,JUNK,toBytes,splitFeed,looksBase64,b64decode,scrub,flagRegion,parseShareLine,parseBlockNode,parsePasted,feedParse,triesMsg,feedFormat,nestFlow,parseFlow,toSB,regionOf,apiRoute,hmac,sessionSecret,sha256,makeCookie,DEFAULT_NODES,resolveChains,chainLandingWarn,resolveTarget,contentDisposition,DEFAULT_DNS,DNS_GROUPS,shareToOwn,genSR,detectFmt,hashPassword,verifyPassword,safeEq,usageOf,renderSub,matchRules,groupMembers,matchHost,inCidr4,libRefs,handle,adminRoute,BACKUP_KEYS,recordHit,strictLost,sessCookie,ipBucket,loginGate,ruleSource,flowVal,cleanDomain,splitDomains,ruleName,sbPorts,ssPlugin,ownToSB,sbDnsServer,sbTransport,kvOut,parseSSBody,collectFlow,realityOk,cidrErr,directCidrs,cidrOf,CIDR_MIN,PRIVATE_NETS,openLine,openMembers,suffixGate}')
+  '\n;global.__t={genClash,genSB,genShare,parseProxyLine,REGIONS,JUNK,unquote,applyNaming,DEFAULT_POLICIES,PRESETS,policyDomains,resolveTarget,policyMembers,resolveTargets,targetList,DEFAULT_NODES,shareLink,adminHTML,aiPrimary,applyProfile,DEFAULT_PROFILES,profilePolicies,DEFAULT_SETTINGS,parseUserinfo,parseNotes,mergeMeta,JUNK,toBytes,splitFeed,looksBase64,b64decode,scrub,flagRegion,parseShareLine,parseBlockNode,parsePasted,feedParse,triesMsg,feedFormat,nestFlow,parseFlow,toSB,regionOf,apiRoute,hmac,sessionSecret,sha256,makeCookie,DEFAULT_NODES,resolveChains,chainLandingWarn,resolveTarget,contentDisposition,DEFAULT_DNS,DNS_GROUPS,shareToOwn,genSR,detectFmt,hashPassword,verifyPassword,safeEq,usageOf,renderSub,matchRules,groupMembers,matchHost,inCidr4,libRefs,handle,adminRoute,BACKUP_KEYS,recordHit,strictLost,sessCookie,ipBucket,loginGate,ruleSource,flowVal,cleanDomain,splitDomains,ruleName,sbPorts,ssPlugin,ownToSB,sbDnsServer,sbTransport,kvOut,parseSSBody,collectFlow,realityOk,cidrErr,directCidrs,cidrOf,CIDR_MIN,PRIVATE_NETS,openLine,openMembers,suffixGate,planRules,LOCAL_SUFFIX}')
 const T = global.__t
 
 let pass = 0, fail = 0
@@ -580,7 +580,9 @@ sec('18. 源码不含站点信息（开源前置检查）')
   // 浏览器 UA 里的版本号（Chrome/126.0.0.0）长得和 IP 一样，先摘掉再查。
   // 只剥「产品名/版本号」这一种形状，`http://1.2.3.4` 那样的真泄露照样抓得到。
   const ipScan = all.replace(/\b[A-Za-z][\w.]*\/\d+(?:\.\d+)+/g, '')
-  const ips = (ipScan.match(/\b(\d{1,3}\.){3}\d{1,3}\b/g) || []).filter(ip => !SAFE_IP.test(ip))
+  // Telegram 官方公布的数据中心网段是内置规则，不算泄露
+  const TG = new Set(T.PRESETS.telegram.ips.map(x => x.split('/')[0]))
+  const ips = (ipScan.match(/\b(\d{1,3}\.){3}\d{1,3}\b/g) || []).filter(ip => !SAFE_IP.test(ip) && !TG.has(ip))
   ok(ips.length === 0, '无真实公网 IP' + (ips.length ? '：' + ips[0] : ''))
 
   // 域名同理：只允许保留给文档用的示例域名
@@ -3456,7 +3458,7 @@ sec('86. 站点设置的直连 IP 支持网段')
   // 一条解析不了的 IP-CIDR 会让 mihomo 拒掉整份配置。Shadowrocket 以前完全不筛，原样往外写
   const dirty = { ...st, directIPs: ['198.51.100.0/24', '203.0.113.999', '10.64.1.0/10', '0.0.0.0/0', '203.0.113.10/32', '203.0.113.10', null, '', 'x'] }
   const want = 'IP-CIDR,198.51.100.0/24,DIRECT,no-resolve|IP-CIDR,203.0.113.10/32,DIRECT,no-resolve'
-  const own = l => /^IP-CIDR,/.test(l) && !/^IP-CIDR,(127\.0\.0\.1|::1)\//.test(l) && !T.PRIVATE_NETS.some(n => l.startsWith('IP-CIDR,' + n + ','))
+  const own = l => /^IP-CIDR,.*,DIRECT,/.test(l) && !/^IP-CIDR,(127\.0\.0\.1|::1)\//.test(l) && !T.PRIVATE_NETS.some(n => l.startsWith('IP-CIDR,' + n + ','))
   const cRules = T.genClash(false, up, P, LIB, OWN, dirty).split('\n').map(l => l.trim().replace(/^- /, '')).filter(own)
   ok(cRules.join('|') === want, 'Clash：脏数据被筛掉、/32 去重：' + cRules.join('|'))
   const sRules = T.genSR(false, up, P, LIB, OWN, dirty).split('\n').filter(own)
@@ -3532,28 +3534,70 @@ sec('87. 限量节点：没点名它的流量一律不走它')
   ok(cc['proxy-groups'].find(x => x.name === '走链').proxies[0] === '链-限量', '点名链式节点的策略照旧')
 }
 
-sec('88. 被前面盖住的规则不再输出')
+sec('88. 越具体的域名越优先，盖住的不再输出')
 {
   const pol = (name, domains) => ({ id: name, name, target: 'all', strict: false, presets: [], domains, keywords: [], processes: [], enabled: true })
   const st = { ...T.DEFAULT_SETTINGS, domain: 'sub.example.com', directDomains: ['nas.example.com'], proxyDomains: ['relay.example.com'] }
   const PP = [pol('甲', ['a.b.example.net', 'b.example.net', 'x.relay.example.com']), pol('乙', ['c.b.example.net', 'b.example.net', 'example.net', 'notb.example.net', 'sub.example.com', 'own.example.org'])]
-  const want = ['relay.example.com,🚀 节点选择', 'sub.example.com,DIRECT', 'nas.example.com,DIRECT', 'a.b.example.net,甲', 'b.example.net,甲', 'example.net,乙', 'own.example.org,乙']
-  const got = T.genClash(false, up, PP, LIB, OWN, st).split('\n').filter(l => /DOMAIN-SUFFIX/.test(l)).map(l => l.split('DOMAIN-SUFFIX,')[1])
-  ok(got.join('|') === want.join('|'), 'Clash：只留轮得到的规则，先后次序不变：' + got.join('|'))
-  const gs = T.genSR(false, up, PP, LIB, OWN, st).split('\n').filter(l => /^DOMAIN-SUFFIX/.test(l)).map(l => l.slice(14))
+  const want = ['relay.example.com,🚀 节点选择', 'sub.example.com,DIRECT', 'nas.example.com,DIRECT', 'c.b.example.net,乙', 'b.example.net,甲', 'example.net,乙', 'own.example.org,乙']
+  const loc = d => T.LOCAL_SUFFIX.includes(d.split(',')[0])
+  const got = T.genClash(false, up, PP, LIB, OWN, st).split('\n').filter(l => /DOMAIN-SUFFIX/.test(l)).map(l => l.split('DOMAIN-SUFFIX,')[1]).filter(x => !loc(x))
+  ok(got.join('|') === want.join('|'), 'Clash：子域名提到盖住它的大域名之前，完全重复的只留一条：' + got.join('|'))
+  const gs = T.genSR(false, up, PP, LIB, OWN, st).split('\n').filter(l => /^DOMAIN-SUFFIX/.test(l)).map(l => l.slice(14)).filter(x => !loc(x))
   ok(gs.join('|') === want.join('|'), 'Shadowrocket：同样')
-  const sb = JSON.parse(T.genSB(up, PP, LIB, OWN, st)).route.rules.filter(r => r.domain_suffix).flatMap(r => r.domain_suffix)
+  const sb = JSON.parse(T.genSB(up, PP, LIB, OWN, st)).route.rules.filter(r => r.domain_suffix).flatMap(r => r.domain_suffix).filter(x => !loc(x))
   ok(sb.join('|') === want.map(x => x.split(',')[0]).join('|'), 'sing-box：同样')
 
-  // 去重前后对任意域名的命中结果必须一致：拿没去重的全量规则逐条比
-  const full = T.DEFAULT_POLICIES.flatMap(p => T.policyDomains(p, LIB).map(d => [d, p.name]))
-  const y = T.genClash(false, up, T.DEFAULT_POLICIES, LIB, OWN, { ...T.DEFAULT_SETTINGS })
-  const bad = [...new Set(full.map(x => x[0]))].flatMap(d => [d, 'zz.' + d]).filter(h => {
-    const f = full.find(([d]) => h === d || h.endsWith('.' + d))
-    const m = T.matchRules(y, h)
-    return m.type !== 'DOMAIN-KEYWORD' && m.target !== f[1]
-  })
-  ok(!bad.length, '内置域名逐个比对，去重前后命中同一条策略' + (bad.length ? '：' + bad.slice(0, 3) : ''))
+  // 不管策略怎么排，命中的都应该是写得最具体的那条；写得一样的归靠前的策略。
+  // 期望值用最直白的方式另算一遍，和生成出来的规则逐个域名对拍
+  const expect = (pols, h) => {
+    let best = null
+    pols.forEach((p, i) => T.policyDomains(p, LIB).forEach(d => {
+      if ((h === d || h.endsWith('.' + d)) && (!best || d.length > best.d.length)) best = { d, n: p.name }
+    }))
+    return best && best.n
+  }
+  const same = (pols, hosts) => {
+    const y = T.genClash(false, up, pols, LIB, OWN, { ...T.DEFAULT_SETTINGS })
+    return hosts.filter(h => { const m = T.matchRules(y, h); return expect(pols, h) && m.type !== 'DOMAIN-KEYWORD' && m.target !== expect(pols, h) })
+  }
+  const all = [...new Set(T.DEFAULT_POLICIES.flatMap(p => T.policyDomains(p, LIB)))].flatMap(d => [d, 'zz.' + d])
+  let bad = same(T.DEFAULT_POLICIES, all)
+  ok(!bad.length, '内置策略：每个域名都命中写得最具体的那条' + (bad.length ? '：' + bad.slice(0, 3) : ''))
+  bad = same([...T.DEFAULT_POLICIES].filter(p => p.target !== 'reject').reverse(), all)
+  ok(!bad.length, '把内置策略整个倒过来排，也一样' + (bad.length ? '：' + bad.slice(0, 3) : ''))
+  let seed = 7
+  const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
+  const labels = ['a', 'b', 'c'], bads = []
+  for (let k = 0; k < 150; k++) {
+    const dom = () => Array.from({ length: rnd(4) }, () => labels[rnd(3)]).concat('t.example').join('.')
+    const pols = Array.from({ length: 4 }, (_, i) => pol('策' + i, Array.from({ length: 1 + rnd(5) }, dom)))
+    bads.push(...same(pols, Array.from({ length: 30 }, dom)))
+  }
+  ok(!bads.length, '随机 150 组策略对拍：没有一条因为先后顺序失效' + (bads.length ? '：' + bads.slice(0, 3) : ''))
+
+  const y2 = T.genClash(false, up, [{ ...pol('拦截', ['ads.example.net']), target: 'reject', keywords: ['stun'] }, pol('后面', ['ok.ads.example.net', 'stun.example.org', 'example.net'])], LIB, OWN, { ...T.DEFAULT_SETTINGS })
+  ok(T.matchRules(y2, 'ok.ads.example.net').target === '拦截' && T.matchRules(y2, 'stun.example.org').target === '拦截' && T.matchRules(y2, 'www.example.net').target === '后面', '「拒绝」类策略不会被后面更具体的域名绕开')
+  const y3 = T.genClash(false, up, [{ ...pol('币', []), keywords: ['binance'] }, pol('后面', ['docs.binance.example'])], LIB, OWN, { ...T.DEFAULT_SETTINGS })
+  ok(T.matchRules(y3, 'docs.binance.example').target === '后面' && T.matchRules(y3, 'www.binance.example').target === '币', '写明的域名优先于前面策略的关键词')
+  const y4 = T.genClash(false, up, [pol('家', ['nas.lan'])], LIB, OWN, { ...T.DEFAULT_SETTINGS })
+  ok(T.matchRules(y4, 'nas.lan').target === '家' && T.matchRules(y4, 'printer.lan').target === 'DIRECT' && T.matchRules(y4, 'mac.local').target === 'DIRECT', '局域网名字直连，单独写了策略的以策略为准')
+}
+
+sec('88b. Telegram 按 IP 连接也能命中')
+{
+  const st = { ...T.DEFAULT_SETTINGS }
+  const y = T.genClash(false, up, T.DEFAULT_POLICIES, LIB, OWN, st)
+  // 测试里不写死公网 IP：取每个 IPv4 网段里的一个地址
+  const dc = T.PRESETS.telegram.ips.filter(x => !x.includes(':')).map(x => x.replace(/\d+\/\d+$/, '9'))
+  ok(dc.length === 9 && dc.every(ip => T.matchRules(y, ip).target === '✈️ Telegram') && T.matchRules(y, '203.0.113.9').type === 'MATCH', 'Clash：数据中心网段走 Telegram 组')
+  ok(/IP-CIDR6,2001:67c:4e8::\/48,✈️ Telegram,no-resolve/.test(y), 'Clash：IPv6 网段也在')
+  const r = JSON.parse(T.genSB(up, T.DEFAULT_POLICIES, LIB, OWN, st)).route.rules.find(x => (x.ip_cidr || []).includes('149.154.160.0/20'))
+  ok(r && r.outbound === '✈️ Telegram', 'sing-box：同样')
+  const s = T.genSR(false, up, T.DEFAULT_POLICIES, LIB, OWN, st)
+  ok(/IP-CIDR,149\.154\.160\.0\/20,✈️ Telegram,no-resolve/.test(s) && !/IP-CIDR,2001:/.test(s), 'Shadowrocket：只写 IPv4 网段')
+  const custom = { ...LIB, telegram: { name: 'Telegram', domains: ['t.me'] } }
+  ok(T.matchRules(T.genClash(false, up, T.DEFAULT_POLICIES, custom, OWN, st), dc[0]).target === '✈️ Telegram', '改过这个域名集，网段也不会丢')
 }
 
 sec('89. 下载与国内服务的默认归属')

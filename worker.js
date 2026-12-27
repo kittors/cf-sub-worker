@@ -427,16 +427,19 @@ const PRESETS = {
   // 只放必须从固定出口出去的境外 AI。国内能直连的（DeepSeek、Kimi、智谱）不在这里，否则白绕一圈；
   // huggingface.co 归「大文件下载」：它主要是下模型，放这里会让几十 GB 走 AI 的出口
   ai: { name: 'AI 服务', hint: 'Claude / Grok / Copilot 等；Gemini 归 google 预置集', domains: [
-    'anthropic.com','claude.ai','api.anthropic.com',
+    'anthropic.com','claude.ai','claude.com','claudeusercontent.com','claudemcpcontent.com','api.anthropic.com',
     'cohere.ai','api.cohere.ai','mistral.ai','api.mistral.ai',
     'perplexity.ai','perplexity.com','githubcopilot.com','copilot.microsoft.com',
-    'together.xyz','fireworks.ai','groq.com','api.groq.com','x.ai','grok.com'
+    'together.xyz','fireworks.ai','groq.com','api.groq.com','x.ai','grok.com',
+    'cursor.com','cursor.sh','cursor-cdn.com','cursorvm.com','anysphere.co','windsurf.com','codeium.com',
+    'openrouter.ai','opencode.ai'
   ]},
   aitest: { name: 'IP 检测', hint: '验证出口用，务必与服务端 ai-proxy 表保持一致', domains: [
     'ping0.cc','ip.net.coffee'
   ]},
   google: { name: 'Google', hint: '账号基础设施 + Gemini；不整族同出口会被判定异地', domains: [
-    'google.com','gstatic.com','googleusercontent.com','google.cn',
+    'google.com','gstatic.com','googleusercontent.com','google.cn','google.com.hk',
+    'googleapis.cn','gstatic.cn','google.dev','pki.goog',
     'googlesource.com','googletagmanager.com','google-analytics.com',
     'dns.google','withgoogle.com','goo.gl','ggpht.com',
     // Gemini / AI Studio 跑在 Google 账号体系上，认证走 accounts.google.com。
@@ -466,8 +469,14 @@ const PRESETS = {
     'discord.com','discord.gg','discordapp.com','discordapp.net',
     'pinterest.com','tumblr.com','pixiv.net','pximg.net','medium.com','quora.com'
   ]},
-  telegram: { name: 'Telegram', hint: '含 DC 网段，建议配合 IP-CIDR', domains: [
+  // Telegram 客户端直接按 IP 连数据中心，只有域名规则等于没写：消息和文件全落到兜底。
+  // 网段来自 https://core.telegram.org/resources/cidr.txt
+  telegram: { name: 'Telegram', hint: '含官方数据中心网段，客户端直接按 IP 连接', domains: [
     'telegram.org','t.me','telegram.me','telesco.pe','tdesktop.com','telegra.ph'
+  ], ips: [
+    '91.108.4.0/22','91.108.8.0/22','91.108.12.0/22','91.108.16.0/22','91.108.20.0/22','91.108.56.0/22',
+    '149.154.160.0/20','91.105.192.0/23','185.76.151.0/24',
+    '2001:b28:f23c::/48','2001:b28:f23d::/48','2001:b28:f23f::/48','2001:67c:4e8::/48','2a0a:f280::/32'
   ]},
   apple: { name: 'Apple', hint: '默认直连更快；跨区账号才需走代理', domains: [
     'apple.com','icloud.com','icloud-content.com','mzstatic.com',
@@ -615,6 +624,8 @@ const directCidrs = a => [...new Set((Array.isArray(a) ? a : []).map(x => String
 // 内网地址一律直连：按 IP 打开路由器、NAS、同网段的机器时没有域名可匹配，会一路落到兜底送进代理。
 // 100.64/10 是运营商内网和 Tailscale 用的段。sing-box 那边由 ip_is_private 负责
 const PRIVATE_NETS = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16']
+// 局域网里的名字（NAS、打印机、路由器）解析不到公网地址，送进代理必然打不开。放在策略之后，用户给它们单独写了策略的以用户为准
+const LOCAL_SUFFIX = ['local', 'lan', 'localhost', 'home.arpa', 'internal']
 // 写进规则时，单个地址补成 /32
 const cidrOf = x => x.includes('/') ? x : x + '/32'
 
@@ -632,7 +643,7 @@ function policyDomains(p, lib) {
 // 留着轮不到的规则只会让人以为它在生效
 function suffixGate() {
   const seen = new Set()
-  return d => {
+  const gate = d => {
     for (let x = d, i = 0; i >= 0; x = x.slice(i + 1)) {
       if (seen.has(x)) return false
       i = x.indexOf('.')
@@ -640,6 +651,48 @@ function suffixGate() {
     seen.add(d)
     return true
   }
+  // 只看有没有被盖住，不登记
+  gate.peek = d => {
+    for (let x = d, i = 0; i >= 0; x = x.slice(i + 1)) {
+      if (seen.has(x)) return false
+      i = x.indexOf('.')
+    }
+    return true
+  }
+  return gate
+}
+
+// 把各策略的规则排成最终顺序，三种客户端格式共用。
+// 规则从上往下、命中即停，照策略先后直接写的话，前面策略里的大域名会吃掉后面策略里更具体的子域名：
+// 「社交媒体」收了 x.com，排在它后面的 AI 策略写 api.x.com 就永远轮不到。所以越具体的越优先：
+// 被前面大域名（或关键词）盖住的子域名，提到盖住它的那条策略之前。
+// 完全相同的域名归排在前面的策略。前面是「拒绝」类策略时不提，拦截要拦得住。
+// fresh 是站点设置用过的去重函数：整站直连 / 强制代理的优先级高于一切策略
+function planRules(act, lib, fresh) {
+  const owner = new Map()
+  act.forEach((p, i) => { for (const d of policyDomains(p, lib)) if (fresh.peek(d) && !owner.has(d)) owner.set(d, i) })
+  const reject = act.map(p => { const t = targetList(p); return t.length > 0 && t.every(x => x === 'reject') })
+  const kws = act.map(p => (p.keywords || []).map(k => String(k).trim().toLowerCase()).filter(Boolean))
+  const out = act.map(p => ({
+    p, first: [], domains: [],
+    ips: [...new Set((p.presets || []).flatMap(k => (PRESETS[k] || {}).ips || []))]
+  }))
+  for (const [d, i] of owner) {
+    let near = -1, at = i, blocked = false
+    for (let j = d.indexOf('.'); j >= 0; j = d.indexOf('.', j + 1)) {
+      const o = owner.get(d.slice(j + 1))
+      if (o === undefined) continue
+      if (near < 0) near = o
+      if (o < i && reject[o]) blocked = true
+      at = Math.min(at, o)
+    }
+    for (let j = 0; j < i; j++) if (kws[j].some(k => d.includes(k))) { if (reject[j]) blocked = true; at = Math.min(at, j) }
+    if (blocked || near === i) continue        // 拦截优先；或者自己策略里的父域名已经管到它
+    if (at < i) out[at].first.push({ d, p: act[i] }); else out[i].domains.push(d)
+  }
+  const depth = d => d.split('.').length
+  for (const b of out) b.first.sort((x, y) => depth(y.d) - depth(x.d))
+  return out
 }
 
 async function loadPolicies() {
@@ -3207,17 +3260,19 @@ function genClash(blacklist, up, policies, lib, own, st, chains, pool) {
   const userIPs = directCidrs(SET.directIPs)
 
   // 策略规则 —— 数组顺序即匹配优先级，管理端拖拽排序改的就是它
-  const polRules = act.map(p => {
-    const rs = [], nm = pName.get(p)
-    policyDomains(p, lib).filter(fresh).forEach(d => rs.push(`  - DOMAIN-SUFFIX,${d},${nm}`))
+  const polRules = planRules(act, lib, fresh).map(({ p, first, domains, ips }) => {
+    const rs = first.map(x => `  - DOMAIN-SUFFIX,${x.d},${pName.get(x.p)}`), nm = pName.get(p)
+    domains.forEach(d => rs.push(`  - DOMAIN-SUFFIX,${d},${nm}`))
+    ips.forEach(ip => rs.push(`  - ${ip.includes(':') ? 'IP-CIDR6' : 'IP-CIDR'},${ip},${nm},no-resolve`))
     ;(p.keywords || []).map(ruleVal).filter(Boolean).forEach(k => rs.push(`  - DOMAIN-KEYWORD,${k},${nm}`))
     ;(p.processes || []).map(ruleVal).filter(Boolean).forEach(x => rs.push(`  - PROCESS-NAME,${x},${nm}`))
     return rs.join('\n')
   }).filter(Boolean).join('\n')
 
+  const localRules = LOCAL_SUFFIX.map(d => `  - DOMAIN-SUFFIX,${d},DIRECT`)
   const tail = blacklist
-    ? [`  - GEOSITE,cn,DIRECT`, `  - GEOIP,CN,DIRECT`, `  - MATCH,DIRECT`]
-    : [`  - GEOSITE,cn,DIRECT`, `  - GEOIP,CN,DIRECT`, `  - MATCH,${general}`]
+    ? [...localRules, `  - GEOSITE,cn,DIRECT`, `  - GEOIP,CN,DIRECT`, `  - MATCH,DIRECT`]
+    : [...localRules, `  - GEOSITE,cn,DIRECT`, `  - GEOIP,CN,DIRECT`, `  - MATCH,${general}`]
 
   return [
     `# 订阅由 Cloudflare Worker 生成（${blacklist ? '黑名单模式' : '白名单模式'}）`,
@@ -3734,14 +3789,16 @@ function genSB(up, policies, lib, own, st, chains, pool) {
   if (direct.length) rules.push({ domain_suffix: direct, outbound: 'direct-out' })
   if (directKw.length) rules.push({ domain_keyword: directKw, outbound: 'direct-out' })
   if (directIPs.length) rules.push({ ip_cidr: directIPs.map(cidrOf), outbound: 'direct-out' })
-  act.forEach(p => {
-    const doms = policyDomains(p, lib).filter(fresh)
-    if (doms.length) rules.push({ domain_suffix: doms, outbound: p.name })
+  planRules(act, lib, fresh).forEach(({ p, first, domains, ips }) => {
+    first.forEach(x => rules.push({ domain_suffix: [x.d], outbound: x.p.name }))
+    if (domains.length) rules.push({ domain_suffix: domains, outbound: p.name })
+    if (ips.length) rules.push({ ip_cidr: ips, outbound: p.name })
     const kw = (p.keywords || []).map(x => String(x).trim()).filter(Boolean)
     if (kw.length) rules.push({ domain_keyword: kw, outbound: p.name })
     const ps = (p.processes || []).map(x => String(x).trim()).filter(Boolean)
     if (ps.length) rules.push({ process_name: ps, outbound: p.name })
   })
+  rules.push({ domain_suffix: LOCAL_SUFFIX, outbound: 'direct-out' })
   // geoip / geosite 数据库在 1.12 移除，换成官方远程规则集
   rules.push({ rule_set: ['geosite-cn', 'geoip-cn'], outbound: 'direct-out' })
 
@@ -4035,13 +4092,16 @@ function genSR(blacklist, up, policies, lib, own, st, chains, pool) {
   for (const d of FORCED.filter(fresh)) rules.push(`DOMAIN-SUFFIX,${d},${general}`)
   for (const d of [...(SET.domain ? [SET.domain] : []), ...(SET.directDomains || [])].filter(fresh)) rules.push(`DOMAIN-SUFFIX,${d},DIRECT`)
   for (const k of directKws(SET.directKeywords)) rules.push(`DOMAIN-KEYWORD,${k},DIRECT`)
-  for (const p of act) {
+  for (const { p, first, domains, ips } of planRules(act, lib, fresh)) {
     const name = srName(p.name)
-    policyDomains(p, lib).filter(fresh).forEach(d => rules.push(`DOMAIN-SUFFIX,${d},${name}`))
+    first.forEach(x => rules.push(`DOMAIN-SUFFIX,${x.d},${srName(x.p.name)}`))
+    domains.forEach(d => rules.push(`DOMAIN-SUFFIX,${d},${name}`))
+    ips.filter(ip => !ip.includes(':')).forEach(ip => rules.push(`IP-CIDR,${ip},${name},no-resolve`))
     // 规则按逗号切字段，带逗号的关键词会让整条规则错位
     ;(p.keywords || []).map(ruleVal).filter(Boolean).forEach(k => rules.push(`DOMAIN-KEYWORD,${k},${name}`))
     // iOS 没有进程名匹配，不写 PROCESS-NAME
   }
+  for (const d of LOCAL_SUFFIX) rules.push(`DOMAIN-SUFFIX,${d},DIRECT`)
   rules.push('GEOIP,CN,DIRECT')
   rules.push(blacklist ? 'FINAL,DIRECT' : `FINAL,${general}`)
 
@@ -5822,7 +5882,8 @@ function polCount(p){
   ;(p.domains||[]).forEach(d => s.add(d))
   return s.size
 }
-// 规则命中即停：域名（或它的父域名）已被更靠前的另一条策略收走，这条策略里写了也轮不到。
+// 同一个域名写在两条策略里，归靠前的那条；父域名在更靠前的「拒绝」策略里，也轮不到。
+// 更具体的子域名不受影响，生成订阅时会自动排到大域名前面（见 planRules）。
 // 返回 { 策略下标: { n: 条数, by: 被谁截走, ex: 举例 } }
 function polShadow(ps){
   const seen = new Map(), out = {}
@@ -5834,7 +5895,7 @@ function polShadow(ps){
     for (const d of ds) {
       for (let x = d, j = 0; j >= 0; x = x.slice(j + 1)) {
         const at = seen.get(x)
-        if (at !== undefined) {
+        if (at !== undefined && (x === d || [].concat(ps[at].target).every(t => t === 'reject'))) {
           const o = out[i] || (out[i] = { n: 0, by: new Set(), ex: [] })
           o.n++; o.by.add(ps[at].name); if (o.ex.length < 3) o.ex.push(d)
           break
