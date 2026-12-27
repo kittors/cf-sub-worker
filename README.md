@@ -88,7 +88,7 @@ KV_NAMESPACE_ID=... bash deploy.sh    # 明确指定 KV namespace
 
 ## 分流策略
 
-策略是有序的，**命中即停止匹配**，所以更具体的要排在更宽泛的前面 —— 比如 `📺 YouTube` 必须在含 `googleapis.com` 的 AI 策略之前，否则 `youtubei.googleapis.com` 会被 AI 规则抢走。默认顺序已排好，拖拽时留意；拿不准的时候，用页面下方的「规则测试」输一个网址看看。
+策略是有序的，但**写得越具体的域名越优先**：`📺 YouTube` 里的 `youtubei.googleapis.com` 即使排在含 `googleapis.com` 的策略后面，也会先命中，不用再靠手工排序。顺序只在两种情况下起作用：同一个域名写进了两条策略，归靠前的；前面是「拒绝」类策略时，拦截优先。拿不准的时候，用页面下方的「规则测试」输一个网址看看。
 
 每条策略可配：
 
@@ -180,7 +180,7 @@ bash deploy.sh                          # 部署
 
 ## 踩过的坑
 
-**规则顺序敏感。** 命中即停，具体的必须在宽泛的前面。测试里有对应断言。
+**规则顺序由 `planRules()` 统一排布。** 三种输出格式共用：子域名自动提到盖住它的大域名之前，完全重复的只留一条。测试里有随机对拍的断言。
 
 **TUN 模式必须开 sniffer。** 客户端若用自带 DoH（Chrome Secure DNS 等）绕过 `dns-hijack`，Clash 在 TUN 层只看得到 IP，所有 `DOMAIN-SUFFIX` 规则会**静默失效**、全部落到兜底。开启后从 TLS SNI 还原域名。
 
